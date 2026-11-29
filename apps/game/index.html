@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#071421" />
+    <title>Kingdom Clash — Live Battle</title>
+  </head>
+  <body>
+    <div id="app">
+      <main class="stage" id="stage">
+        <div id="game"></div>
+        <header class="hud-top">
+          <div class="eyebrow"><span class="live-dot"></span> KINGDOM CLASH <span id="connection">Đang kết nối</span></div>
+          <div class="scoreboard">
+            <div class="side red"><span>HỎA QUỐC</span><strong id="red-hp">1000</strong></div>
+            <div class="center"><small>TRẬN <span id="round">01</span></small><strong id="timer">03:00</strong></div>
+            <div class="side blue"><span>THỦY QUỐC</span><strong id="blue-hp">1000</strong></div>
+          </div>
+          <div class="hp-track"><span id="red-bar"></span><span id="blue-bar"></span></div>
+        </header>
+        <div class="battle-title">CHIẾN TRƯỜNG <span>BA TUYẾN</span></div>
+        <div class="lane-label lane-top">THƯỢNG LỘ</div>
+        <div class="lane-label lane-middle">TRUNG LỘ</div>
+        <div class="lane-label lane-bottom">HẠ LỘ</div>
+        <div class="result" id="result" hidden></div>
+        <footer class="hud-bottom">
+          <div class="instruction">Bình luận <b>#red</b> hoặc <b>#blue</b> để chọn phe</div>
+          <div class="subinstruction">Quà tặng demo triệu hồi quân và kích hoạt kỹ năng</div>
+        </footer>
+      </main>
+      <aside class="controls" id="controls">
+        <div class="panel-label">CHẾ ĐỘ MÔ PHỎNG</div>
+        <h1>Điều khiển trận</h1>
+        <p>Chọn phe, sau đó gửi quà mẫu để thử luồng sự kiện.</p>
+        <div class="team-controls"><button data-team="red" class="active">Hỏa Quốc</button><button data-team="blue">Thủy Quốc</button></div>
+        <div class="divider"></div>
+        <button data-gift="demo_soldier">⚔️ Triệu hồi bộ binh</button>
+        <button data-gift="demo_archer">🏹 Triệu hồi cung thủ</button>
+        <button data-gift="demo_tank">🛡️ Triệu hồi thiết giáp</button>
+        <button data-gift="demo_hero">👑 Triệu hồi tướng</button>
+        <button data-gift="demo_heal">💚 Hồi máu căn cứ</button>
+        <button data-gift="demo_strike">☄️ Đánh trung lộ</button>
+        <div class="message" id="message">Đang chờ server...</div>
+        <small>OBS: thêm <code>?obs=1</code> vào URL để ẩn bảng điều khiển.</small>
+      </aside>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

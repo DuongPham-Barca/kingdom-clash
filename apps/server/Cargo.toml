@@ -1,0 +1,16 @@
+[package]
+name = "kingdom-server"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+socketioxide = "0.18"
+tower-http = { version = "0.6", features = ["cors"] }
+serde.workspace = true
+serde_json.workspace = true
+game-core = { path = "../../crates/game-core" }
+event-gateway = { path = "../../crates/event-gateway" }
+gift-engine = { path = "../../crates/gift-engine" }

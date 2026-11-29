@@ -1,0 +1,9 @@
+{
+  "name": "kingdom-clash",
+  "private": true,
+  "packageManager": "pnpm@10.24.0",
+  "scripts": {
+    "dev:game": "pnpm --filter @kingdom-clash/game dev",
+    "build:game": "pnpm --filter @kingdom-clash/game build"
+  }
+}
