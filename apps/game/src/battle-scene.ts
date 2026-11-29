@@ -7,13 +7,24 @@ export type Team = 'red' | 'blue';
 export type Lane = 'top' | 'middle' | 'bottom';
 type Kind = 'soldier' | 'archer' | 'tank' | 'hero';
 type Unit = { id: number; team: Team; lane: Lane; kind: Kind; hp: number; x: number; cooldown: number; ability_cooldown: number };
+type Deployment = { lane: Lane; spawned: number };
+type Flag =
+  | { status: 'waiting' | 'empty' | 'contested' }
+  | { status: 'holding'; team: Team; ticks: number }
+  | { status: 'captured'; team: Team; tick: number; spawned: number };
+export type Reinforcements = {
+  revision: number;
+  vote: { index: number; close_tick: number; red: number[]; blue: number[] } | null;
+  last_vote: { index: number; tick: number; red: Deployment | null; blue: Deployment | null } | null;
+  flag: Flag;
+};
 export type Snapshot = {
   version: number;
   paused: boolean;
-  rules: { max_ticks: number; base_hp: number };
+  rules: { max_ticks: number; base_hp: number; phase_5a?: { flag_hold_ticks: number } };
   match_state: {
     tick: number; round: number; red_base_hp: number; blue_base_hp: number;
-    units: Unit[]; outcome: Team | 'draw' | null;
+    units: Unit[]; outcome: Team | 'draw' | null; reinforcements?: Reinforcements;
   };
 };
 

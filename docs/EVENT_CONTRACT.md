@@ -39,6 +39,8 @@ Response v1 có dạng `{"version":1,"status":"accepted|ignored","reason":"reaso
 
 Reason code gameplay hiện có: `team_selected`, `already_on_team`, `team_locked`, `comment_not_command`, `team_required`, `gift_applied`, `unknown_gift`, `invalid_gift_count`, `match_finished`, `duplicate_event`. `gift_applied` xác nhận lệnh hợp lệ, không bảo đảm hiệu ứng nhìn thấy nếu đã chạm trần quân/HP hoặc không có mục tiêu.
 
+Luật trận v2 nhận lệnh tuyến qua `kind=comment` với nội dung `cầu/cau`, `giữa/giua` hoặc `sông/song`. `vote_recorded` là phiếu mới hoặc phiếu đã đổi tuyến. `vote_closed`, `vote_unchanged`, `vote_paused` và `team_required` là các phản hồi bỏ qua. `duplicate_event` có ưu tiên như với các sự kiện hiện có.
+
 ## 3. Chống trùng, thứ tự và ranh giới trận
 
 - Khóa idempotency là `(source, event_id)`. Với PostgreSQL, unique constraint trên `ingested_events` là nguồn sự thật qua restart và nhiều vòng; RAM mode chỉ giữ khóa trong tiến trình.
@@ -67,6 +69,13 @@ Namespace `/`, sự kiện **`match.snapshot.v1`**. Server gửi ngay khi kết 
 ```
 
 `outcome` là `null`, `red`, `blue` hoặc `draw`. `units` là trạng thái có thẩm quyền từ Rust. Client bỏ snapshot cũ hơn theo `(round, tick)`, dùng snapshot mới nhất để nội suy hình ảnh; khi reconnect nhận lại trạng thái đầy đủ. `GET /api/matches/current` trả cùng dạng snapshot để tải ban đầu. Frontend không tính sát thương/kết quả.
+
+Vòng luật v2 có thêm `rules.phase_5a` và `match_state.reinforcements`. Số phiên bản của snapshot vẫn là 1. Trạng thái bổ sung gồm:
+
+- `vote` đang mở hoặc `null`. Khi mở có `index` tính từ 0, `close_tick` và các mảng chỉ số phiếu `red`, `blue` theo thứ tự `top/middle/bottom`.
+- `last_vote` là kết quả gần nhất hoặc `null`. Có `index`, `tick` chốt và kết quả riêng từng phe. Kết quả phe là `{lane, spawned}` hoặc `null` khi phe có 0 phiếu. `spawned` là số quân thực sự xuất.
+- `flag.status` có giá trị `waiting`, `empty`, `contested`, `holding` hoặc `captured`. `holding` gửi thêm `team` và `ticks`. `captured` gửi thêm `team`, `tick` và `spawned`.
+- `revision` tăng theo mỗi lần ghi hoặc đổi phiếu hợp lệ trong vòng. Client dùng `(round, tick, revision)` để loại snapshot biểu quyết cũ, rồi dùng snapshot đầu tiên của phiên Socket.IO mới làm mốc khi kết nối lại. Snapshot công khai chỉ có tổng phiếu.
 
 ## 5. Thông báo quà mẫu tới màn phát
 

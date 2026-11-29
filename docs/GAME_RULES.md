@@ -1,10 +1,10 @@
-# KINGDOM CLASH — Luật chơi v1
+# KINGDOM CLASH — Luật chơi
 
-**Trạng thái:** Luật cố định cho bản MVP **mô phỏng**. `Rules.version = 1` và server lưu `rules_json` theo từng vòng để phát lại đúng luật. `demo_*` là mã hiệu ứng nội bộ. Mock có thêm danh mục ID TikTok dùng để diễn tập offline.
+**Trạng thái** Bản mô phỏng dùng phiên bản luật 2 cho vòng mới. Các mục 1–5 mô tả luật chung. Server lưu phiên bản và cấu hình theo từng vòng để phát lại đúng luật. `demo_*` là mã hiệu ứng nội bộ. Mock có thêm danh mục ID TikTok dùng để diễn tập offline.
 
 ## 1. Trận đấu
 
-| Thuộc tính | Giá trị v1 |
+| Thuộc tính | Giá trị mặc định |
 | --- | --- |
 | Phe | Hỏa Quốc (`red`) và Thủy Quốc (`blue`) |
 | Tuyến | `top`, `middle`, `bottom` |
@@ -21,7 +21,7 @@
 
 - Cú pháp sau khi bỏ khoảng trắng đầu/cuối và chuyển chữ thường: `#red`, `red`, `#do`, `đỏ` → đỏ; `#blue`, `blue`, `#xanh`, `xanh` → xanh.
 - Lần chọn phe hợp lệ đầu tiên khóa người xem vào phe đó cho **vòng hiện tại**. Lặp lại cùng phe trả `already_on_team`; cố đổi phe trả `team_locked`. Cả hai không tạo action mới.
-- Bình luận khác trả `comment_not_command`. Quà từ người chưa chọn phe trả `team_required`.
+- Trong vòng v2, bình luận điều quân được xử lý theo mục 6. Bình luận ngoài các lệnh hỗ trợ trả `comment_not_command`. Quà từ người chưa chọn phe trả `team_required`.
 - Sang vòng mới, lựa chọn phe được xóa; người xem chọn lại. Khóa chống trùng `event_id` vẫn tồn tại qua vòng mới khi có PostgreSQL.
 
 ## 3. Quân và chiến đấu
@@ -72,6 +72,14 @@ ID không có trong bảng trả `unknown_gift`. Một quà hợp lệ có thể
 - Trong 5 giây màn kết quả, sự kiện mới trả `match_finished` và không tác động vòng kế tiếp. `event_id` đã nhận vẫn bị coi là đã dùng.
 - Khi server dùng PostgreSQL, sự kiện và action được commit trước khi đổi trạng thái RAM. Restart phát lại action cùng tick theo thứ tự lưu, bằng đúng bản luật của vòng đó. Tiến độ tự động được checkpoint mỗi 10 tick.
 
-## 6. Giới hạn của v1
+## 6. Điều quân và tranh cờ trong luật v2
 
-Chưa có doanh thu/giá trị quà, phần thưởng, xếp hạng đóng góp, chống spam theo người xem, cân bằng qua dữ liệu LIVE thực tế hoặc nhiều trận song song. Các chỉ số trên chỉ dùng thử luồng gameplay; mọi thay đổi luật phải tăng version và có đường nâng cấp dữ liệu phát lại trước khi triển khai.
+- Chọn phe trước, rồi bình luận **cầu**, **giữa** hoặc **sông** để chọn tuyến. Có thể bỏ dấu. Mỗi người có một phiếu cho mỗi lượt và được đổi lựa chọn trước khi chốt.
+- Lượt đầu mở sau 10 giây, chốt sau 25 giây. Các lượt mở cách nhau 30 giây và chỉ được mở nếu kịp chốt trước khi hết giờ. Mỗi phe nhận tối đa hai bộ binh ở tuyến có nhiều phiếu nhất. Khi hòa dương, ưu tiên luân phiên giữa ba tuyến theo số vòng và số lượt.
+- Cờ Trung Lộ mở ở 0:30, tại vùng x = 450–550. Một phe giữ vùng một mình liên tục 3 giây sẽ chiếm cờ và nhận tối đa hai bộ binh cùng một cung thủ. Cờ trao thưởng một lần. Cùng có quân trong vùng hoặc vùng trống sẽ làm mất tiến độ.
+- Cờ và bình chọn dùng chung trần quân của phe. Cùng tick thì cấp viện binh cờ trước, rồi đến viện binh theo phiếu. Khi trận kết thúc, hủy lượt chưa chốt. Pause giữ số phiếu và tiến độ cờ, đồng thời từ chối phiếu mới.
+- [Đặc tả Phase 5A](PHASE_5A_REINFORCEMENT_VOTE.md) ghi thứ tự xử lý đầy đủ, công thức hòa phiếu và cách nghiệm thu.
+
+## 7. Giới hạn hiện tại
+
+Chưa có doanh thu/giá trị quà, phần thưởng, xếp hạng đóng góp, giới hạn tốc độ gửi sự kiện, cân bằng qua dữ liệu LIVE thực tế hoặc nhiều trận song song. Các chỉ số trên chỉ dùng thử luồng gameplay; mọi thay đổi luật phải tăng version và có đường nâng cấp dữ liệu phát lại trước khi triển khai.

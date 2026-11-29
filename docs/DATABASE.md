@@ -31,6 +31,12 @@ Một bình luận chọn phe được ghi thành hành động `SelectTeam`; qu
 - Nếu không có trận `active`, server tạo vòng mới với bản luật mặc định hoặc cấu hình dev đang dùng. Kết quả vòng cũ được giữ lại.
 - Chỉ chạy **một server** cho một database hiện tại. Chưa có khóa chủ sở hữu tiến trình hoặc cơ chế nhiều worker cùng trận.
 
+### Phát lại điều quân và cờ Trung Lộ
+
+- Phiếu hợp lệ dùng loại hành động JSON `vote_lane` trong `match_commands`, gồm ID người xem nội bộ và tuyến. Mỗi hành động có một phiếu nguồn đã commit. Cơ chế chống trùng và thứ tự `(tick_no, id)` giữ nguyên.
+- Trong replay, áp dụng phiếu ở tick nhận lệnh trước khi tiến sang tick tiếp theo. Luật v2 tái tạo đợt viện binh và thưởng cờ ngay trong engine. Hai kết quả tự sinh này không ghi thành lệnh spawn riêng.
+- Schema hiện tại hỗ trợ trường JSON này. Vòng đang dở tiếp tục dùng `rules_json` đã lưu, kể cả khi còn ở v1. Trận tiếp theo dùng cấu hình mặc định của server tại lúc khởi động.
+
 ## Kiểm tra local
 
 ```bash

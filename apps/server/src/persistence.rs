@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use event_gateway::{EventInput, EventKind};
 use game_core::{GameState, Outcome, Rules, Team};
 use serde::Serialize;
@@ -98,7 +98,7 @@ impl Database {
                 state.step(&rules);
             }
             let action: Action = serde_json::from_value(row.get("payload_json"))?;
-            apply_action(&mut state, &mut teams, &rules, action);
+            apply_action(&mut state, &mut teams, &rules, action)?;
         }
         while state.tick < saved_tick {
             if state.is_finished() {
@@ -213,11 +213,18 @@ pub fn apply_action(
     teams: &mut HashMap<String, Team>,
     rules: &Rules,
     action: Action,
-) {
+) -> Result<()> {
     match action {
         Action::SelectTeam { user_id, team } => {
             teams.insert(user_id, team);
         }
+        Action::VoteLane { user_id, lane } => {
+            let team = *teams.get(&user_id).context("stored vote has no team")?;
+            state
+                .record_vote(user_id, team, lane)
+                .map_err(|error| anyhow::anyhow!("invalid stored vote: {error:?}"))?;
+        }
         Action::Game(command) => state.apply(rules, &[command]),
     }
+    Ok(())
 }

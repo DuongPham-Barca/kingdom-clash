@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+mod reinforcements;
+pub use reinforcements::{Phase5aRules, Reinforcements, VoteError};
+
 pub const FIELD_WIDTH: i32 = 1000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -63,34 +66,40 @@ pub struct Unit {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rules {
-    #[serde(default = "rules_version")]
+    #[serde(default = "legacy_rules_version")]
     pub version: u16,
     pub base_hp: i32,
     pub max_ticks: u64,
     pub wave_every_ticks: u64,
     pub max_units_per_team: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_5a: Option<Phase5aRules>,
 }
 
 impl Default for Rules {
     fn default() -> Self {
         Self {
-            version: rules_version(),
+            version: 2,
             base_hp: 1000,
             max_ticks: 1800,
             wave_every_ticks: 80,
             max_units_per_team: 150,
+            phase_5a: Some(Phase5aRules::default()),
         }
     }
 }
 
-const fn rules_version() -> u16 {
+const fn legacy_rules_version() -> u16 {
     1
 }
 
 impl Rules {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.version != 1 {
-            return Err("unsupported_rules_version");
+        match (self.version, &self.phase_5a) {
+            (1, None) => {}
+            (2, Some(config)) => config.validate()?,
+            (1 | 2, _) => return Err("invalid_phase_5a_config"),
+            _ => return Err("unsupported_rules_version"),
         }
         if self.base_hp <= 0 {
             return Err("base_hp_must_be_positive");
@@ -132,6 +141,8 @@ pub struct GameState {
     pub blue_base_hp: i32,
     pub units: Vec<Unit>,
     pub outcome: Option<Outcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reinforcements: Option<Reinforcements>,
     #[serde(skip_serializing)]
     next_unit_id: u64,
 }
@@ -145,6 +156,7 @@ impl GameState {
             blue_base_hp: rules.base_hp,
             units: Vec::new(),
             outcome: None,
+            reinforcements: rules.phase_5a.as_ref().map(|_| Reinforcements::default()),
             next_unit_id: 1,
         }
     }
@@ -267,11 +279,12 @@ impl GameState {
         }
         self.units.retain(|u| u.hp > 0);
         self.finish_if_needed(rules);
+        self.advance_reinforcements(rules);
     }
 
-    fn spawn(&mut self, team: Team, lane: Lane, kind: UnitKind, rules: &Rules) {
+    fn spawn(&mut self, team: Team, lane: Lane, kind: UnitKind, rules: &Rules) -> bool {
         if self.units.iter().filter(|u| u.team == team).count() >= rules.max_units_per_team {
-            return;
+            return false;
         }
         let stats = Stats::for_kind(kind);
         self.units.push(Unit {
@@ -289,6 +302,7 @@ impl GameState {
             ability_cooldown: 0,
         });
         self.next_unit_id += 1;
+        true
     }
 
     fn base_hp_mut(&mut self, team: Team) -> &mut i32 {
@@ -472,9 +486,10 @@ mod tests {
     fn rules_version_and_limits_are_validated() {
         let mut rules = Rules::default();
         assert!(rules.validate().is_ok());
-        rules.version = 2;
+        rules.version = 3;
         assert_eq!(rules.validate(), Err("unsupported_rules_version"));
         rules.version = 1;
+        rules.phase_5a = None;
         rules.max_ticks = 0;
         assert_eq!(rules.validate(), Err("max_ticks_must_be_positive"));
     }

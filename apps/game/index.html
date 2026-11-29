@@ -28,13 +28,24 @@
               <div class="hp-track"><span id="blue-bar"></span></div>
             </div>
           </div>
-          <p class="rally">Bình luận <b>#red</b> hoặc <b>#blue</b> để chọn phe</p>
+          <p class="rally">Gõ <b>đỏ</b> hoặc <b>xanh</b> để chọn phe</p>
+          <section class="reinforcement-hud" id="reinforcement-hud" aria-label="Điều quân theo phiếu" hidden>
+            <strong id="vote-status"></strong>
+            <div id="deployment-result" hidden>
+              <span class="red" id="red-deployment"></span><span class="blue" id="blue-deployment"></span>
+            </div>
+          </section>
         </header>
 
-        <div class="lane-label lane-top" data-lane="top"><strong>Cầu đá</strong><span class="lane-count" id="lane-top-count"></span></div>
-        <div class="lane-label lane-middle" data-lane="middle"><strong>Trung lộ</strong><span class="lane-count" id="lane-middle-count"></span></div>
-        <div class="lane-label lane-bottom" data-lane="bottom"><strong>Bến sông</strong><span class="lane-count" id="lane-bottom-count"></span></div>
+        <div class="lane-label lane-top" data-lane="top"><strong>Cầu Đá</strong><span class="lane-count" id="lane-top-count"></span><span class="lane-vote" id="lane-top-vote" hidden></span></div>
+        <div class="lane-label lane-middle" data-lane="middle"><strong>Trung Lộ</strong><span class="lane-count" id="lane-middle-count"></span><span class="lane-vote" id="lane-middle-vote" hidden></span></div>
+        <div class="lane-label lane-bottom" data-lane="bottom"><strong>Bến Sông</strong><span class="lane-count" id="lane-bottom-count"></span><span class="lane-vote" id="lane-bottom-vote" hidden></span></div>
 
+        <div class="flag-marker" id="flag-marker" aria-hidden="true" hidden></div>
+        <div class="flag-hud" id="flag-hud" hidden>
+          <strong id="flag-status"></strong>
+          <progress id="flag-progress" aria-label="Tiến độ chiếm cờ" hidden></progress>
+        </div>
         <div class="result" id="result" role="status" hidden></div>
         <footer class="hud-bottom">
           <section class="impact" aria-label="Tác động quà tặng">
@@ -47,11 +58,22 @@
 
       <aside class="controls" id="controls">
         <p class="panel-label">MÔ PHỎNG OFFLINE</p>
-        <h1>Thử luồng quà</h1>
-        <p>Chọn phe rồi thử quà trong danh mục TikTok. Coin chỉ để tham chiếu.</p>
+        <h1>Thử điều quân và quà</h1>
+        <p>Đổi người xem để thử hai phe. Coin trong danh mục quà dùng để tham chiếu.</p>
+        <label class="mock-actor">Người xem
+          <select id="mock-actor">
+            <option value="1">Người xem 1</option>
+            <option value="2">Người xem 2</option>
+            <option value="3">Người xem 3</option>
+            <option value="4">Người xem 4</option>
+          </select>
+        </label>
         <div class="team-controls" aria-label="Chọn phe">
           <button data-team="red" aria-pressed="false"><span aria-hidden="true">⚔</span> Hỏa Quốc</button>
           <button data-team="blue" aria-pressed="false"><span aria-hidden="true">✧</span> Thủy Quốc</button>
+        </div>
+        <div class="vote-controls" role="group" aria-label="Bỏ phiếu điều quân">
+          <button data-vote="cầu">Cầu Đá</button><button data-vote="giữa">Trung Lộ</button><button data-vote="sông">Bến Sông</button>
         </div>
         <div class="quantity" role="group" aria-label="Số lượng quà mỗi lần gửi">
           <span>Số lượng quà</span>

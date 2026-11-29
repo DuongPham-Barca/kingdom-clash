@@ -113,11 +113,11 @@ async function expectEvent(body, status, reason) {
   assert.deepEqual(result, { version: 1, status, reason }, `Sự kiện ${body.event_id}`);
 }
 
-function waitForSocket(event, test = () => true) {
+function waitForSocket(event, test = () => true, description = event) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       socket.off(event, listener);
-      reject(new Error(`Socket.IO không nhận được ${event} mong đợi trong ${timeout}ms`));
+      reject(new Error(`Socket.IO không nhận được ${event} (${description}) trong ${timeout}ms`));
     }, timeout);
     function listener(value) {
       if (!test(value)) return;
@@ -219,17 +219,136 @@ async function runScenario(binary, dbPort) {
   console.log('OK: lịch sử operator ghi đúng 7 sự kiện, không có mục trùng');
 }
 
+function setCheckpoint(tick) {
+  assert.ok(Number.isSafeInteger(tick));
+  compose('exec', '-T', 'db', 'psql', '-U', 'kingdom', '-d', database, '-v', 'ON_ERROR_STOP=1',
+    '-c', `UPDATE matches SET tick_no = ${tick}, paused = true WHERE status = 'active'`);
+}
+
+async function runReinforcements(binary, dbPort) {
+  const address = await startServer(binary, dbPort, '127.0.0.1:0');
+  baseUrl = `http://${address}`;
+  const snapshot = () => request('/api/matches/current');
+  const setPaused = action => request(`/api/admin/${action}`, { admin: true, method: 'POST', status: 204 });
+  const accepted = (id, actor, text, reason = 'vote_recorded') =>
+    expectEvent(comment(id, actor, text), 'accepted', reason);
+  const ignored = (id, actor, text, reason) =>
+    expectEvent(comment(id, actor, text), 'ignored', reason);
+
+  await accepted('select-r1', 'r1', '#red', 'team_selected');
+  await ignored('before-vote', 'r1', 'cau', 'vote_closed');
+  await stopServer();
+  setCheckpoint(100);
+  await startServer(binary, dbPort, address);
+  const initial = await snapshot();
+  assert.equal(initial.match_state.tick, 100);
+  assert.equal(initial.rules.version, 2);
+  assert.equal(initial.match_state.reinforcements.vote.close_tick, 250);
+  await ignored('no-team-vote', 'unknown', 'cau', 'team_required');
+  await ignored('paused-vote', 'r1', 'cau', 'vote_paused');
+  await accepted('select-r2', 'r2', 'đỏ', 'team_selected');
+  await accepted('select-r3', 'r3', '#do', 'team_selected');
+  await accepted('select-b1', 'b1', 'xanh', 'team_selected');
+
+  socket = io(baseUrl, {
+    transports: ['websocket'], autoConnect: false, timeout,
+    reconnectionDelay: 100, reconnectionDelayMax: 300, randomizationFactor: 0,
+  });
+  const initialPacket = waitForSocket('match.snapshot.v1');
+  socket.connect();
+  assert.deepEqual(await initialPacket, await snapshot());
+
+  async function restartAt(tick) {
+    await Promise.all([waitForSocket('disconnect'), stopServer()]);
+    if (tick !== undefined) setCheckpoint(tick);
+    const reconnected = waitForSocket('match.snapshot.v1');
+    await startServer(binary, dbPort, address);
+    return reconnected;
+  }
+
+  await setPaused('resume');
+  await accepted('red-top-1', 'r1', ' CẦU ');
+  await accepted('red-top-2', 'r2', 'cau');
+  await accepted('red-middle', 'r3', 'giua');
+  await accepted('red-change', 'r2', 'sông');
+  await ignored('red-repeat', 'r2', 'song', 'vote_unchanged');
+  await ignored('red-change', 'r2', 'sông', 'duplicate_event');
+  const updatedPacket = waitForSocket('match.snapshot.v1', packet => packet.match_state.reinforcements.revision === 5);
+  await accepted('blue-bottom', 'b1', 'sông');
+  const updated = await updatedPacket;
+  await setPaused('pause');
+  assert.deepEqual(updated.match_state.reinforcements.vote.red, [1, 1, 1]);
+  assert.deepEqual(updated.match_state.reinforcements.vote.blue, [0, 0, 1]);
+  assert.ok(!JSON.stringify(updated).includes('ballots'), 'Snapshot không được công khai phiếu danh tính');
+
+  const { events } = await request('/api/admin/history', { admin: true });
+  const lastVote = events.find(event => event.reason === 'vote_recorded');
+  const restored = await restartAt(100);
+  assert.equal(restored.paused, true);
+  assert.equal(restored.match_state.tick, lastVote.tick);
+  assert.deepEqual(restored.match_state.reinforcements, updated.match_state.reinforcements,
+    'Khôi phục đến tick lệnh đã commit và giữ đủ phiếu');
+  await ignored('red-change', 'r2', 'sông', 'duplicate_event');
+  console.log('OK: phiếu hai phe, đổi lựa chọn, pause, chống trùng và phục hồi PostgreSQL khi checkpoint ở sau lệnh đã commit');
+
+  // Two staggered mock waves ensure a red unit stays in range for the full hold interval.
+  await restartAt(215);
+  await expectEvent(gift('flag-wave-first', 'r1', 1), 'accepted', 'gift_applied');
+  await restartAt(230);
+  await expectEvent(gift('flag-wave-second', 'r1', 1), 'accepted', 'gift_applied');
+  const beforeClose = await restartAt(249);
+  assert.equal(beforeClose.match_state.tick, 249);
+  const closed = waitForSocket('match.snapshot.v1', packet => !!packet.match_state.reinforcements.last_vote, 'chốt phiếu');
+  await setPaused('resume');
+  const result = await closed;
+  assert.deepEqual(result.match_state.reinforcements.last_vote, {
+    index: 0, tick: 250, red: { lane: 'top', spawned: 2 }, blue: { lane: 'bottom', spawned: 2 },
+  });
+  const beforeIds = new Set(beforeClose.match_state.units.map(unit => unit.id));
+  assert.deepEqual(result.match_state.units.filter(unit => !beforeIds.has(unit.id)).map(unit => [unit.team, unit.lane, unit.kind]), [
+    ['red', 'top', 'soldier'], ['red', 'top', 'soldier'],
+    ['blue', 'bottom', 'soldier'], ['blue', 'bottom', 'soldier'],
+  ]);
+  await ignored('late-vote', 'r1', 'cau', 'vote_closed');
+  console.log('OK: hòa phiếu phân giải đúng, hai phe nhận đúng quân ở tick 250');
+
+  const contested = await restartAt(300);
+  assert.deepEqual(contested.match_state.reinforcements.flag, { status: 'contested' });
+  assert.deepEqual(contested.match_state.reinforcements.last_vote, result.match_state.reinforcements.last_vote);
+  await expectEvent(gift('clear-middle', 'r1', 7, 'demo_strike'), 'accepted', 'gift_applied');
+  const postStrike = await snapshot();
+  const maxUnitId = Math.max(...postStrike.match_state.units.map(unit => unit.id));
+  const holding = waitForSocket('match.snapshot.v1', packet => packet.match_state.reinforcements.flag.status === 'holding', 'bắt đầu giữ cờ');
+  await setPaused('resume');
+  assert.equal((await holding).match_state.reinforcements.flag.team, 'red');
+  const captured = await waitForSocket('match.snapshot.v1', packet => packet.match_state.reinforcements.flag.status === 'captured', 'chiếm cờ');
+  const flag = captured.match_state.reinforcements.flag;
+  assert.deepEqual(flag, { status: 'captured', team: 'red', tick: 330, spawned: 3 });
+  assert.equal(captured.match_state.units.filter(unit => unit.id > maxUnitId &&
+    unit.team === 'red' && unit.lane === 'middle' && unit.kind === 'archer').length, 1);
+  await setPaused('pause');
+  const afterCapture = await restartAt();
+  assert.deepEqual(afterCapture.match_state.reinforcements.flag, flag);
+  assert.deepEqual(afterCapture.match_state.reinforcements.last_vote, result.match_state.reinforcements.last_vote);
+  assert.equal(afterCapture.match_state.units.filter(unit => unit.id > maxUnitId &&
+    unit.team === 'red' && unit.lane === 'middle' && unit.kind === 'archer').length, 1);
+  console.log('OK: chia quân đúng tuyến, cờ tranh chấp rồi được chiếm, khôi phục không sinh thêm viện binh');
+}
+
 try {
   const dbPort = /^127\.0\.0\.1:(\d+)$/.exec(compose('port', 'db', '5432').trim())?.[1];
   assert.ok(dbPort, 'Cần dịch vụ db local. Chạy docker compose up -d --wait db.');
   const binary = buildServer();
   compose('exec', '-T', 'db', 'createdb', '-U', 'kingdom', database);
   databaseCreated = true;
-  await runScenario(binary, dbPort);
+  if (process.argv.includes('--reinforcements')) await runReinforcements(binary, dbPort);
+  else await runScenario(binary, dbPort);
 } finally {
   socket?.disconnect();
   await stopServer();
   if (databaseCreated) compose('exec', '-T', 'db', 'dropdb', '-U', 'kingdom', database);
 }
 
-console.log('PASS: Phase 4A — bình luận chọn phe và gửi quà gọi lính');
+console.log(process.argv.includes('--reinforcements')
+  ? 'PASS: Phase 5A — bỏ phiếu điều quân và tranh cờ Trung Lộ'
+  : 'PASS: Phase 4A — bình luận chọn phe và gửi quà gọi lính');
