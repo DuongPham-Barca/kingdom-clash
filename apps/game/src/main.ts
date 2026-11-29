@@ -13,7 +13,7 @@ type EventResponse = { version: number; status: 'accepted' | 'ignored'; reason: 
 const serverUrl = import.meta.env.VITE_SERVER_URL || 'http://localhost:3000';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const laneY: Record<Lane, number> = { top: 340, middle: 500, bottom: 660 };
-const color: Record<Team, number> = { red: 0xff6174, blue: 0x55d9f4 };
+const color: Record<Team, number> = { red: 0xb92e32, blue: 0x2361a8 };
 
 if (new URLSearchParams(location.search).has('obs')) document.body.classList.add('obs');
 
@@ -25,27 +25,27 @@ class BattleScene extends Phaser.Scene {
 
   create() {
     const bg = this.add.graphics();
-    bg.fillGradientStyle(0x102b36, 0x102b36, 0x091d2b, 0x091d2b);
+    bg.fillGradientStyle(0x263130, 0x263130, 0x0d1117, 0x0d1117);
     bg.fillRect(0, 0, 540, 960);
-    bg.fillStyle(0x193840, 1);
+    bg.fillStyle(0x35413c, 1);
     bg.fillTriangle(0, 245, 115, 185, 220, 245);
     bg.fillTriangle(180, 245, 337, 163, 540, 245);
-    bg.fillStyle(0x10252f, 1);
+    bg.fillStyle(0x232e2c, 1);
     bg.fillTriangle(0, 279, 181, 213, 325, 279);
     bg.fillTriangle(270, 279, 455, 209, 540, 279);
-    bg.fillStyle(0x173b43, 1);
+    bg.fillStyle(0x29372f, 1);
     bg.fillRect(0, 285, 540, 490);
     for (const y of Object.values(laneY)) {
-      bg.fillStyle(0x23464a, 1);
+      bg.fillStyle(0x474b3a, 1);
       bg.fillRoundedRect(38, y - 34, 464, 68, 32);
-      bg.lineStyle(2, 0xb2a575, 0.32);
+      bg.lineStyle(2, 0xe1b554, 0.32);
       bg.strokeRoundedRect(38, y - 34, 464, 68, 32);
       bg.lineStyle(1, 0xe3d6a0, 0.15);
       for (let x = 85; x < 480; x += 36) bg.lineBetween(x, y, x + 16, y);
-      this.drawBase(bg, 39, y, 0xd84b5e);
-      this.drawBase(bg, 501, y, 0x3ab7d8);
+      this.drawBase(bg, 39, y, 0xb92e32);
+      this.drawBase(bg, 501, y, 0x2361a8);
     }
-    bg.fillStyle(0x0c2330, 1);
+    bg.fillStyle(0x151b20, 1);
     bg.fillRect(0, 790, 540, 170);
     bg.lineStyle(2, 0xb89a67, 0.35);
     bg.lineBetween(0, 789, 540, 789);
@@ -110,7 +110,7 @@ new Phaser.Game({
   parent: 'game',
   width: 540,
   height: 960,
-  backgroundColor: '#102b36',
+  backgroundColor: '#0d1117',
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
   scene: [battle],
   render: { antialias: true },

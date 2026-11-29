@@ -15,4 +15,5 @@ game-core = { path = "../../crates/game-core" }
 event-gateway = { path = "../../crates/event-gateway" }
 gift-engine = { path = "../../crates/gift-engine" }
 anyhow = "1"
+subtle = "2"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "json", "migrate", "macros"] }

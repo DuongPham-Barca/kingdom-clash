@@ -6,9 +6,10 @@
 
 | Bảng | Dữ liệu chính | Ràng buộc |
 | --- | --- | --- |
-| `matches` | Số vòng, trạng thái, tick đã ghi, HP căn cứ, người thắng, thời gian, `rules_json` | Chỉ một trận `active`; mỗi vòng có một bản luật cố định và `rules_json.version`. |
+| `matches` | Số vòng, trạng thái, tick đã ghi, HP căn cứ, người thắng, thời gian, `rules_json`, `paused` | Chỉ một trận `active`; mỗi vòng có một bản luật cố định và `rules_json.version`. |
 | `ingested_events` | ID sự kiện nguồn, người gửi, loại, payload, trạng thái, lý do, tick nhận | `UNIQUE(source, source_event_key)` chống áp dụng lại kể cả sau restart hoặc qua vòng mới. |
 | `match_commands` | Hành động chọn phe hoặc lệnh game, tick và thứ tự | Cùng transaction với sự kiện nguồn; `UNIQUE(source_event_id, action_no)`. |
+| `operator_actions` | Lệnh `pause`/`resume`, vòng, tick và thời gian | Ghi cùng transaction với `matches.paused`. |
 
 ID quà trong bản hiện tại là `demo_*`. Database này **không phải** sổ đối soát doanh thu hoặc quà thật từ TikTok.
 
@@ -24,6 +25,7 @@ Một bình luận chọn phe được ghi thành hành động `SelectTeam`; qu
 ## Khởi động lại
 
 - Server tìm trận `active` gần nhất, đọc `rules_json`, phát lại lệnh theo `(tick_no, id)` từ đầu trận, chạy engine đến tick đã ghi gần nhất và tái tạo phe người xem.
+- Server đọc `matches.paused` sau khi phát lại; trận đang tạm dừng vẫn tạm dừng sau restart.
 - Migration `0003_rules_version.sql` gắn `version=1` cho dữ liệu vòng cũ; server từ chối replay nếu gặp version luật chưa hỗ trợ.
 - Nếu có lệnh đã commit nhưng tiến độ tick chưa kịp ghi, server vẫn phát lại tới tick của lệnh đó. Phần diễn biến tự động sau checkpoint gần nhất có thể lùi tối đa khoảng 1 giây; không mất lệnh đã commit.
 - Nếu không có trận `active`, server tạo vòng mới với bản luật mặc định hoặc cấu hình dev đang dùng. Kết quả vòng cũ được giữ lại.
@@ -41,6 +43,6 @@ KC_DATABASE_URL=postgres://kingdom:kingdom_dev@localhost:25435/kingdom_clash KC_
 ## Việc còn lại trước khi dùng LIVE thật
 
 - Chính sách lưu/xóa payload bình luận và mã người xem; bản hiện tại giữ dữ liệu vô thời hạn.
-- Phiên LIVE, nguồn adapter đã xác minh, bảng cấu hình quà có phiên bản, đóng góp người xem và audit điều khiển.
+- Phiên LIVE, nguồn adapter đã xác minh, bảng cấu hình quà có phiên bản, đóng góp người xem và danh tính operator trong audit điều khiển.
 - Cơ chế một chủ sở hữu trận khi chạy nhiều tiến trình; backup/restore database và test tải.
 - Snapshot có kiểm soát nếu thời gian phát lại từ đầu trận tăng đáng kể.

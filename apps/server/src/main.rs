@@ -3,7 +3,7 @@ use std::{collections::HashMap, env, net::SocketAddr, sync::Arc, time::Duration}
 use axum::{
     Json, Router,
     extract::{State, rejection::JsonRejection},
-    http::{HeaderValue, Method, StatusCode},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     routing::{get, post},
 };
 use event_gateway::{EVENT_VERSION, EventInput, EventKind, MemoryDeduper};
@@ -15,7 +15,7 @@ use tokio::sync::Mutex;
 use tower_http::cors::CorsLayer;
 
 mod persistence;
-use persistence::{Database, apply_action};
+use persistence::{Database, History, apply_action};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -28,6 +28,7 @@ enum Action {
 struct AppState {
     runtime: Arc<Mutex<Runtime>>,
     io: SocketIo,
+    admin_token: Option<String>,
 }
 
 struct Runtime {
@@ -62,6 +63,7 @@ impl Runtime {
         rules: Rules,
         match_state: GameState,
         teams: HashMap<String, Team>,
+        paused: bool,
     ) -> Self {
         let mut runtime = Self::new();
         runtime.database = Some(database);
@@ -69,6 +71,7 @@ impl Runtime {
         runtime.rules = rules;
         runtime.match_state = match_state;
         runtime.teams = teams;
+        runtime.paused = paused;
         runtime
     }
 
@@ -268,14 +271,98 @@ async fn ready(State(state): State<AppState>) -> StatusCode {
     }
 }
 
-async fn pause(State(state): State<AppState>) -> StatusCode {
-    state.runtime.lock().await.paused = true;
+fn authorized(headers: &HeaderMap, token: &Option<String>) -> bool {
+    let (Some(expected), Some(value)) = (token, headers.get(header::AUTHORIZATION)) else {
+        return false;
+    };
+    let Some(actual) = value.to_str().ok().and_then(|v| v.strip_prefix("Bearer ")) else {
+        return false;
+    };
+    use subtle::ConstantTimeEq;
+    actual.as_bytes().ct_eq(expected.as_bytes()).into()
+}
+
+#[derive(Serialize)]
+struct SourceStatus {
+    kind: &'static str,
+    status: &'static str,
+}
+
+#[derive(Serialize)]
+struct Overview {
+    snapshot: Snapshot,
+    source: SourceStatus,
+    persistence: &'static str,
+}
+
+async fn overview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Overview>, StatusCode> {
+    if !authorized(&headers, &state.admin_token) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let runtime = state.runtime.lock().await;
+    Ok(Json(Overview {
+        snapshot: Snapshot {
+            version: 1,
+            paused: runtime.paused,
+            rules: runtime.rules.clone(),
+            match_state: runtime.match_state.clone(),
+        },
+        source: SourceStatus {
+            kind: "mock",
+            status: "simulator",
+        },
+        persistence: if runtime.database.is_some() {
+            "postgres"
+        } else {
+            "memory"
+        },
+    }))
+}
+
+async fn history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<History>, StatusCode> {
+    if !authorized(&headers, &state.admin_token) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let db = { state.runtime.lock().await.database.clone() };
+    let Some(db) = db else {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    db.history().await.map(Json).map_err(|error| {
+        eprintln!("history error: {error:#}");
+        StatusCode::SERVICE_UNAVAILABLE
+    })
+}
+
+async fn set_paused(state: AppState, headers: HeaderMap, paused: bool) -> StatusCode {
+    if !authorized(&headers, &state.admin_token) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    let mut runtime = state.runtime.lock().await;
+    if runtime.paused == paused {
+        return StatusCode::NO_CONTENT;
+    }
+    if let (Some(db), Some(id)) = (&runtime.database, runtime.match_id)
+        && let Err(error) = db.set_paused(id, runtime.match_state.tick, paused).await
+    {
+        eprintln!("operator action error: {error:#}");
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
+    runtime.paused = paused;
     StatusCode::NO_CONTENT
 }
 
-async fn resume(State(state): State<AppState>) -> StatusCode {
-    state.runtime.lock().await.paused = false;
-    StatusCode::NO_CONTENT
+async fn pause(State(state): State<AppState>, headers: HeaderMap) -> StatusCode {
+    set_paused(state, headers, true).await
+}
+
+async fn resume(State(state): State<AppState>, headers: HeaderMap) -> StatusCode {
+    set_paused(state, headers, false).await
 }
 
 #[tokio::main]
@@ -283,6 +370,10 @@ async fn main() -> anyhow::Result<()> {
     let bind = env::var("KC_BIND").unwrap_or_else(|_| "127.0.0.1:3000".into());
     let address: SocketAddr = bind.parse()?;
     let dev_mode = env::var("KC_DEV_MODE").is_ok_and(|v| v == "true");
+    let admin_token = env::var("KC_ADMIN_TOKEN").ok().filter(|v| !v.is_empty());
+    if admin_token.as_ref().is_some_and(|v| v.len() < 32) {
+        anyhow::bail!("KC_ADMIN_TOKEN must contain at least 32 characters");
+    }
     let origin = env::var("KC_CORS_ORIGIN").unwrap_or_else(|_| "http://localhost:5173".into());
     let origin: HeaderValue = origin.parse()?;
 
@@ -297,8 +388,8 @@ async fn main() -> anyhow::Result<()> {
     default_rules.validate().map_err(anyhow::Error::msg)?;
     let runtime = if let Ok(url) = env::var("KC_DATABASE_URL") {
         let db = Database::connect(&url).await?;
-        let (id, rules, match_state, teams) = db.load_or_create(&default_rules).await?;
-        Runtime::with_database(db, id, rules, match_state, teams)
+        let (id, rules, match_state, teams, paused) = db.load_or_create(&default_rules).await?;
+        Runtime::with_database(db, id, rules, match_state, teams, paused)
     } else if dev_mode {
         eprintln!("KC_DATABASE_URL missing: dev-only RAM mode; progress will not survive restart");
         let mut runtime = Runtime::new();
@@ -312,6 +403,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         runtime: Arc::new(Mutex::new(runtime)),
         io: io.clone(),
+        admin_token,
     };
     let connect_state = state.clone();
     io.ns("/", move |socket: SocketRef| {
@@ -361,12 +453,13 @@ async fn main() -> anyhow::Result<()> {
     let mut app = Router::new()
         .route("/health/live", get(|| async { "ok" }))
         .route("/health/ready", get(ready))
-        .route("/api/matches/current", get(current));
+        .route("/api/matches/current", get(current))
+        .route("/api/admin/overview", get(overview))
+        .route("/api/admin/history", get(history))
+        .route("/api/admin/pause", post(pause))
+        .route("/api/admin/resume", post(resume));
     if dev_mode {
-        app = app
-            .route("/api/dev/events", post(dev_event))
-            .route("/api/dev/pause", post(pause))
-            .route("/api/dev/resume", post(resume));
+        app = app.route("/api/dev/events", post(dev_event));
     }
     let app = app.with_state(state).layer(cors).layer(socket_layer);
     let listener = tokio::net::TcpListener::bind(address).await?;
@@ -378,6 +471,21 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admin_token_is_required_and_exact() {
+        let token = Some("a".repeat(32));
+        let mut headers = HeaderMap::new();
+        assert!(!authorized(&headers, &token));
+        headers.insert(header::AUTHORIZATION, "Bearer wrong".parse().unwrap());
+        assert!(!authorized(&headers, &token));
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {}", "a".repeat(32)).parse().unwrap(),
+        );
+        assert!(authorized(&headers, &token));
+        assert!(!authorized(&headers, &None));
+    }
 
     fn input(
         id: &str,

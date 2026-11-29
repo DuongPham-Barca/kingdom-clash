@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use anyhow::{Result, bail};
 use event_gateway::{EventInput, EventKind};
 use game_core::{GameState, Outcome, Rules, Team};
+use serde::Serialize;
 use sqlx::{PgPool, Row, postgres::PgPoolOptions};
 
 use crate::Action;
@@ -10,6 +11,45 @@ use crate::Action;
 #[derive(Clone)]
 pub struct Database {
     pool: PgPool,
+}
+
+#[derive(Serialize)]
+pub struct History {
+    matches: Vec<MatchHistory>,
+    events: Vec<EventHistory>,
+    operator_actions: Vec<OperatorAction>,
+}
+
+#[derive(Serialize)]
+struct MatchHistory {
+    round: i64,
+    status: String,
+    tick: i64,
+    red_base_hp: i32,
+    blue_base_hp: i32,
+    winner: Option<String>,
+    started_at: String,
+    ended_at: Option<String>,
+}
+
+#[derive(Serialize)]
+struct EventHistory {
+    id: i64,
+    round: i64,
+    actor_key: String,
+    kind: String,
+    status: String,
+    reason: String,
+    tick: i64,
+    received_at: String,
+}
+
+#[derive(Serialize)]
+struct OperatorAction {
+    round: i64,
+    action: String,
+    tick: i64,
+    created_at: String,
 }
 
 impl Database {
@@ -26,8 +66,8 @@ impl Database {
     pub async fn load_or_create(
         &self,
         default_rules: &Rules,
-    ) -> Result<(i64, Rules, GameState, HashMap<String, Team>)> {
-        let active = sqlx::query("SELECT id, round_no, tick_no, rules_json FROM matches WHERE status = 'active' ORDER BY id DESC LIMIT 1")
+    ) -> Result<(i64, Rules, GameState, HashMap<String, Team>, bool)> {
+        let active = sqlx::query("SELECT id, round_no, tick_no, rules_json, paused FROM matches WHERE status = 'active' ORDER BY id DESC LIMIT 1")
             .fetch_optional(&self.pool).await?;
         let Some(row) = active else {
             let (id, round) = self.create_next_match(default_rules).await?;
@@ -36,11 +76,13 @@ impl Database {
                 default_rules.clone(),
                 GameState::new(round, default_rules),
                 HashMap::new(),
+                false,
             ));
         };
         let id: i64 = row.get("id");
         let round = u64::try_from(row.get::<i64, _>("round_no"))?;
         let saved_tick = u64::try_from(row.get::<i64, _>("tick_no"))?;
+        let paused: bool = row.get("paused");
         let rules: Rules = serde_json::from_value(row.get("rules_json"))?;
         rules.validate().map_err(anyhow::Error::msg)?;
         let mut state = GameState::new(round, &rules);
@@ -66,7 +108,7 @@ impl Database {
         }
         // Accepted commands committed just before a crash may be ahead of saved_tick.
         self.update_progress(id, &state).await?;
-        Ok((id, rules, state, teams))
+        Ok((id, rules, state, teams, paused))
     }
 
     pub async fn create_next_match(&self, rules: &Rules) -> Result<(i64, u64)> {
@@ -122,6 +164,47 @@ impl Database {
             .bind(if state.is_finished() { "finished" } else { "active" })
             .bind(winner).execute(&self.pool).await?;
         Ok(())
+    }
+
+    pub async fn set_paused(&self, match_id: i64, tick: u64, paused: bool) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE matches SET paused = $2 WHERE id = $1")
+            .bind(match_id)
+            .bind(paused)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO operator_actions (match_id, action, tick_no) VALUES ($1, $2, $3)")
+            .bind(match_id)
+            .bind(if paused { "pause" } else { "resume" })
+            .bind(i64::try_from(tick)?)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn history(&self) -> Result<History> {
+        let matches = sqlx::query("SELECT round_no, status, tick_no, red_base_hp, blue_base_hp, winner, started_at::text AS started_at, ended_at::text AS ended_at FROM matches ORDER BY id DESC LIMIT 20")
+            .fetch_all(&self.pool).await?.into_iter().map(|row| MatchHistory {
+                round: row.get("round_no"), status: row.get("status"), tick: row.get("tick_no"),
+                red_base_hp: row.get("red_base_hp"), blue_base_hp: row.get("blue_base_hp"),
+                winner: row.get("winner"), started_at: row.get("started_at"), ended_at: row.get("ended_at"),
+            }).collect();
+        let events = sqlx::query("SELECT e.id, m.round_no, e.actor_key, e.kind, e.status, e.reason, e.tick_no, e.received_at::text AS received_at FROM ingested_events e JOIN matches m ON m.id = e.match_id ORDER BY e.id DESC LIMIT 50")
+            .fetch_all(&self.pool).await?.into_iter().map(|row| EventHistory {
+                id: row.get("id"), round: row.get("round_no"), actor_key: row.get("actor_key"),
+                kind: row.get("kind"), status: row.get("status"), reason: row.get("reason"),
+                tick: row.get("tick_no"), received_at: row.get("received_at"),
+            }).collect();
+        let operator_actions = sqlx::query("SELECT m.round_no, a.action, a.tick_no, a.created_at::text AS created_at FROM operator_actions a JOIN matches m ON m.id = a.match_id ORDER BY a.id DESC LIMIT 30")
+            .fetch_all(&self.pool).await?.into_iter().map(|row| OperatorAction {
+                round: row.get("round_no"), action: row.get("action"), tick: row.get("tick_no"), created_at: row.get("created_at"),
+            }).collect();
+        Ok(History {
+            matches,
+            events,
+            operator_actions,
+        })
     }
 }
 

@@ -860,6 +860,7 @@ dependencies = [
  "serde_json",
  "socketioxide",
  "sqlx",
+ "subtle",
  "tokio",
  "tower-http",
 ]
