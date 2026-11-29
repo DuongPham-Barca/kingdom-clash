@@ -1,11 +1,12 @@
 import Phaser from 'phaser';
 import cannonUrl from './assets/rampart-cannon.webp?url';
+import soldierSwingUrl from './assets/soldier-swing.webp?url';
 import troopsUrl from './assets/troops.webp?url';
 
 export type Team = 'red' | 'blue';
 export type Lane = 'top' | 'middle' | 'bottom';
 type Kind = 'soldier' | 'archer' | 'tank' | 'hero';
-type Unit = { id: number; team: Team; lane: Lane; kind: Kind; hp: number; x: number };
+type Unit = { id: number; team: Team; lane: Lane; kind: Kind; hp: number; x: number; cooldown: number; ability_cooldown: number };
 export type Snapshot = {
   version: number;
   paused: boolean;
@@ -20,25 +21,45 @@ const laneY: Record<Lane, number> = { top: 325, middle: 501, bottom: 658 };
 const accent: Record<Team, number> = { red: 0xff714b, blue: 0x65daff };
 const frames: Record<Kind, number> = { soldier: 0, archer: 1, tank: 2, hero: 3 };
 const sizes: Record<Kind, number> = { soldier: 42, archer: 47, tank: 62, hero: 86 };
+const strides: Record<Kind, number> = { soldier: 1.9, archer: 1.5, tank: 0.9, hero: 1.25 };
+const lunges: Record<Kind, number> = { soldier: 3, archer: -2.5, tank: 3.5, hero: 8 };
+const attackDuration = 340;
+const hitDuration = 175;
+const entryDuration = 280;
 const unitX = (x: number) => 43 + x * 0.454;
 const footY = (unit: Unit) => laneY[unit.lane] + (unit.id % 3 - 1) * 8;
+const direction = (team: Team) => team === 'red' ? 1 : -1;
+const damping = (elapsed: number, speed: number) => 1 - Math.exp(-Math.min(elapsed, 60) / speed);
 
-type Mover = { unit: Unit; sprite: Phaser.GameObjects.Image; peakHp: number };
+type Point = { x: number; y: number };
+type Mover = {
+  unit: Unit; sprite: Phaser.GameObjects.Image; peakHp: number; x: number;
+  stride: number; phase: number; attack: number; hit: number; entry: number; pose: number;
+};
+type Cannon = { anchor: Point; sprite: Phaser.GameObjects.Image; recoil: number };
 type Pulse = { x: number; y: number; color: number; elapsed: number; big: boolean };
+type Shot = { from: Point; to: Point; color: number; elapsed: number; shell: boolean };
+type Fallen = { sprite: Phaser.GameObjects.Image; x: number; y: number; elapsed: number; direction: number };
 
 export class BattleScene extends Phaser.Scene {
   private movers = new Map<number, Mover>();
+  private cannons = new Map<Team, Cannon>();
   private pulses: Pulse[] = [];
+  private shots: Shot[] = [];
+  private fallen: Fallen[] = [];
   private shadows!: Phaser.GameObjects.Graphics;
   private effects!: Phaser.GameObjects.Graphics;
   private pending?: Snapshot;
   private round = 0;
-  private readonly reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  private tick = 0;
+  private running = false;
+  private readonly motionPreference = matchMedia('(prefers-reduced-motion: reduce)');
 
   constructor() { super('battle'); }
 
   preload() {
     this.load.spritesheet('troops', troopsUrl, { frameWidth: 128, frameHeight: 128 });
+    this.load.spritesheet('soldier-swing', soldierSwingUrl, { frameWidth: 128, frameHeight: 128 });
     this.load.image('rampart-cannon', cannonUrl);
   }
 
@@ -46,7 +67,10 @@ export class BattleScene extends Phaser.Scene {
     this.addRampartCannons();
     this.shadows = this.add.graphics().setDepth(1);
     this.effects = this.add.graphics().setDepth(900);
-    if (this.pending) this.setSnapshot(this.pending);
+    if (this.pending) {
+      this.setSnapshot(this.pending);
+      this.pending = undefined;
+    }
   }
 
   private addRampartCannons() {
@@ -62,6 +86,7 @@ export class BattleScene extends Phaser.Scene {
       const cannon = this.add.image(x, y, 'rampart-cannon')
         .setOrigin(0.5, 1).setFlipX(team === 'blue').setTint(tint).setDepth(2);
       cannon.setScale(57 / cannon.width);
+      this.cannons.set(team, { anchor: { x, y }, sprite: cannon, recoil: 0 });
     }
   }
 
@@ -70,21 +95,32 @@ export class BattleScene extends Phaser.Scene {
       this.pending = snapshot;
       return;
     }
-    const { round, units } = snapshot.match_state;
+    const { round, tick, units, outcome } = snapshot.match_state;
     const sameRound = this.round === round;
+    const elapsedTicks = sameRound ? tick - this.tick : 0;
+    const continuous = sameRound && elapsedTicks >= 0 && elapsedTicks <= 6;
+    const animate = continuous && !this.motionPreference.matches;
+    this.running = !snapshot.paused && outcome === null;
     if (!sameRound) {
       for (const { sprite } of this.movers.values()) sprite.destroy();
       this.movers.clear();
-      this.pulses = [];
       this.round = round;
     }
+    if (!continuous) this.clearEffects();
+    this.tick = tick;
 
     const active = new Set<number>();
     for (const unit of units) {
       active.add(unit.id);
       const mover = this.movers.get(unit.id);
       if (mover) {
-        if (unit.hp < mover.unit.hp) this.pulse(mover.sprite.x, mover.sprite.y - 16, accent[unit.team]);
+        if (!continuous || Math.abs(unitX(unit.x) - mover.x) > 62) {
+          mover.x = unitX(unit.x);
+          mover.attack = mover.hit = mover.entry = mover.stride = 0;
+          mover.sprite.clearTint();
+        } else if (animate) {
+          this.observeCombat(mover, unit, elapsedTicks, units);
+        }
         mover.peakHp = Math.max(mover.peakHp, unit.hp);
         mover.unit = unit;
         continue;
@@ -92,42 +128,128 @@ export class BattleScene extends Phaser.Scene {
 
       const frame = frames[unit.kind] + (unit.team === 'blue' ? 4 : 0);
       const size = sizes[unit.kind];
-      const sprite = this.add.image(unitX(unit.x), footY(unit), 'troops', frame)
-        .setOrigin(0.5, 1).setDisplaySize(size, size).setFlipX(unit.team === 'blue')
+      const soldier = unit.kind === 'soldier';
+      const sprite = this.add.image(unitX(unit.x), footY(unit), soldier ? 'soldier-swing' : 'troops', frame)
+        .setOrigin(0.5, soldier ? 0.94 : 1).setDisplaySize(size, size).setFlipX(unit.team === 'blue')
         .setDepth(footY(unit) + (unit.kind === 'hero' ? 12 : 0));
-      this.movers.set(unit.id, { unit, sprite, peakHp: unit.hp });
-      if (sameRound && unit.kind !== 'soldier') this.pulse(sprite.x, sprite.y, accent[unit.team], true);
+      this.movers.set(unit.id, {
+        unit, sprite, peakHp: unit.hp, x: unitX(unit.x), stride: 0, phase: unit.id * 1.71,
+        attack: 0, hit: 0, entry: animate ? entryDuration : 0, pose: 0,
+      });
     }
 
-    for (const [id, { sprite }] of this.movers) {
+    for (const [id, { sprite, unit }] of this.movers) {
       if (active.has(id)) continue;
-      sprite.destroy();
+      if (animate && this.fallen.length < 48) {
+        this.fallen.push({ sprite, x: sprite.x, y: sprite.y, elapsed: 0, direction: direction(unit.team) });
+      } else {
+        sprite.destroy();
+      }
       this.movers.delete(id);
     }
   }
 
+  private clearEffects() {
+    for (const { sprite } of this.fallen) sprite.destroy();
+    this.fallen = [];
+    this.pulses = [];
+    this.shots = [];
+    for (const cannon of this.cannons.values()) cannon.recoil = 0;
+  }
+
+  private observeCombat(mover: Mover, unit: Unit, ticks: number, units: Unit[]) {
+    if (unit.hp < mover.unit.hp) {
+      mover.hit = hitDuration;
+      this.pulse(mover.sprite.x, mover.sprite.y - sizes[unit.kind] * 0.32, 0xffc596);
+    }
+    if (ticks === 0 || unit.cooldown <= Math.max(0, mover.unit.cooldown - ticks)) return;
+
+    mover.attack = attackDuration;
+    if (unit.kind === 'hero' && unit.ability_cooldown > Math.max(0, mover.unit.ability_cooldown - ticks)) {
+      this.pulse(mover.sprite.x + direction(unit.team) * 12, footY(unit), 0xffd384, true);
+    }
+    if (unit.kind !== 'archer' || this.shots.length >= 32) return;
+
+    // The snapshot does not expose an attack target. Use a nearby rival on the same lane for the tracer.
+    let rival: Unit | undefined;
+    for (const other of units) {
+      if (other.team === unit.team || other.lane !== unit.lane || Math.abs(other.x - unit.x) > 120) continue;
+      if (!rival || Math.abs(other.x - unit.x) < Math.abs(rival.x - unit.x)) rival = other;
+    }
+    const nearBase = unit.team === 'red' ? unit.x >= 960 : unit.x <= 40;
+    if (!rival && !nearBase) return;
+    const from = { x: mover.sprite.x + direction(unit.team) * 8, y: mover.sprite.y - 20 };
+    const to = rival ? { x: unitX(rival.x), y: footY(rival) - 15 } :
+      { x: unitX(unit.team === 'red' ? 1000 : 0), y: footY(unit) - 17 };
+    this.shots.push({ from, to, color: accent[unit.team], elapsed: 0, shell: false });
+  }
+
   react(team: Team, lane: Lane, action: 'spawn' | 'heal' | 'strike') {
-    if (!this.effects) return;
-    const x = action === 'strike' ? 270 : team === 'red' ? 61 : 479;
-    this.pulse(x, laneY[lane], action === 'heal' ? 0x85ef9b : accent[team], true);
+    if (!this.effects || this.motionPreference.matches) return;
+    if (action === 'strike') {
+      const cannon = this.cannons.get(team);
+      if (!cannon || this.shots.length >= 32) {
+        this.pulse(270, laneY[lane], accent[team], true);
+        return;
+      }
+      cannon.recoil = 400;
+      const from = { x: cannon.anchor.x + direction(team) * 24, y: cannon.anchor.y - 37 };
+      this.pulse(from.x, from.y, 0xffd78a);
+      this.shots.push({ from, to: { x: 270, y: laneY[lane] - 3 }, color: accent[team], elapsed: 0, shell: true });
+      return;
+    }
+    this.pulse(team === 'red' ? 61 : 479, laneY[lane], action === 'heal' ? 0x85ef9b : accent[team], true);
   }
 
   private pulse(x: number, y: number, color: number, big = false) {
-    if (this.reducedMotion || this.pulses.length >= 56) return;
+    if (this.motionPreference.matches || this.pulses.length >= 56) return;
     this.pulses.push({ x, y, color, elapsed: 0, big });
   }
 
   update(time: number, delta: number) {
     if (!this.effects) return;
+    const reduced = this.motionPreference.matches;
+    if (reduced && (this.fallen.length || this.pulses.length || this.shots.length)) this.clearEffects();
     this.shadows.clear();
     this.effects.clear();
-    for (const { sprite, unit, peakHp } of this.movers.values()) {
+    for (const [team, cannon] of this.cannons) {
+      const { anchor, sprite } = cannon;
+      cannon.recoil = Math.max(0, cannon.recoil - delta);
+      const kick = reduced ? 0 : Math.pow(cannon.recoil / 400, 2);
+      sprite.setPosition(anchor.x - direction(team) * kick * 6, anchor.y - kick * 2);
+      sprite.setAngle(-direction(team) * kick * 7);
+    }
+
+    for (const mover of this.movers.values()) {
+      const { sprite, unit, peakHp } = mover;
       const target = unitX(unit.x);
       const feet = footY(unit);
-      const moving = Math.abs(sprite.x - target) > 0.6;
-      sprite.x += (target - sprite.x) * (this.reducedMotion ? 1 : Math.min(1, delta / 115));
-      sprite.y = feet + (moving && !this.reducedMotion ? Math.sin(time / 80 + unit.id) * 1.5 : 0);
+      const movement = (target - mover.x) * (reduced ? 1 : damping(delta, 92));
+      mover.x += movement;
+      const moving = this.running && Math.abs(target - mover.x) > 0.38;
+      mover.stride += ((moving ? 1 : 0) - mover.stride) * damping(delta, 80);
+      mover.phase += Math.abs(movement) * 0.47;
+      mover.attack = reduced ? 0 : Math.max(0, mover.attack - delta);
+      mover.hit = reduced ? 0 : Math.max(0, mover.hit - delta);
+      mover.entry = reduced ? 0 : Math.max(0, mover.entry - delta);
+
       const size = sizes[unit.kind];
+      const soldier = unit.kind === 'soldier';
+      const spriteSize = soldier ? size * 1.19 : size;
+      const attack = Math.sin(Math.PI * mover.attack / attackDuration);
+      const hit = mover.hit / hitDuration;
+      const join = mover.entry / entryDuration;
+      const step = reduced ? 0 : Math.sin(mover.phase) * mover.stride;
+      const idle = reduced || !this.running ? 0 : Math.sin(time / 400 + unit.id) * (1 - mover.stride);
+      const facing = direction(unit.team);
+      const heightScale = 1 + idle * 0.019 - join * 0.15 + attack * 0.025;
+      sprite.setPosition(mover.x + facing * (attack * lunges[unit.kind] - 3.5 * hit), feet - Math.abs(step) * strides[unit.kind]);
+      sprite.setAngle(facing * (step * 2.2 + attack * (soldier ? 2.5 : 8) - hit * 6));
+      sprite.setScale(spriteSize / sprite.width * (1 - join * 0.10), spriteSize / sprite.height * heightScale);
+      sprite.setAlpha(1 - join * 0.58);
+      if (hit > 0.48) sprite.setTint(0xffc497);
+      else if (sprite.isTinted) sprite.clearTint();
+      if (soldier) this.drawSwordSwing(mover, facing);
 
       if (unit.kind === 'hero') {
         this.shadows.fillStyle(accent[unit.team], 0.14);
@@ -149,6 +271,20 @@ export class BattleScene extends Phaser.Scene {
       }
     }
 
+    this.fallen = this.fallen.filter(fallen => {
+      fallen.elapsed += delta;
+      const progress = fallen.elapsed / 260;
+      if (progress >= 1) {
+        fallen.sprite.destroy();
+        return false;
+      }
+      fallen.sprite.setPosition(fallen.x - fallen.direction * progress * 7, fallen.y + progress * 2);
+      fallen.sprite.setAngle(-fallen.direction * progress * 17).setAlpha(Math.pow(1 - progress, 1.5));
+      return true;
+    });
+
+    this.drawShots(delta);
+
     this.pulses = this.pulses.filter(pulse => {
       pulse.elapsed += delta;
       const progress = pulse.elapsed / (pulse.big ? 620 : 190);
@@ -162,6 +298,57 @@ export class BattleScene extends Phaser.Scene {
           this.effects.fillStyle(pulse.color, (1 - progress) * 0.95);
           this.effects.fillCircle(pulse.x + Math.cos(angle) * radius, pulse.y + Math.sin(angle) * radius * 0.48 - progress * 18, 2);
         }
+      }
+      return true;
+    });
+  }
+
+  private drawSwordSwing(mover: Mover, facing: number) {
+    const progress = 1 - mover.attack / attackDuration;
+    const pose = mover.attack === 0 ? 0 : progress < 0.30 ? 1 : progress < 0.62 ? 2 : 3;
+    if (pose !== mover.pose) {
+      mover.sprite.setFrame(pose + (mover.unit.team === 'blue' ? 4 : 0));
+      mover.pose = pose;
+    }
+    if (progress < 0.29 || progress > 0.72) return;
+
+    const swing = (progress - 0.29) / 0.43;
+    const head = -1.3 + swing * 2.5;
+    const tail = Math.max(-1.5, head - 0.72);
+    const x = mover.sprite.x + facing * 7;
+    const y = mover.sprite.y - 20;
+    this.effects.lineStyle(2.1, 0xffe7b8, Math.sin(Math.PI * swing) * 0.78);
+    this.effects.beginPath();
+    this.effects.moveTo(x + facing * Math.cos(tail) * 19, y + Math.sin(tail) * 19);
+    for (let segment = 1; segment <= 4; segment++) {
+      const angle = Phaser.Math.Linear(tail, head, segment / 4);
+      this.effects.lineTo(x + facing * Math.cos(angle) * 19, y + Math.sin(angle) * 19);
+    }
+    this.effects.strokePath();
+  }
+
+  private drawShots(delta: number) {
+    this.shots = this.shots.filter(shot => {
+      shot.elapsed += delta;
+      const progress = shot.elapsed / (shot.shell ? 640 : 200);
+      if (progress >= 1) {
+        if (shot.shell) this.pulse(shot.to.x, shot.to.y, 0xffce78, true);
+        return false;
+      }
+
+      const point = (t: number) => ({
+        x: Phaser.Math.Linear(shot.from.x, shot.to.x, t),
+        y: Phaser.Math.Linear(shot.from.y, shot.to.y, t) - Math.sin(Math.PI * t) * (shot.shell ? 68 : 9),
+      });
+      const head = point(progress);
+      const tail = point(Math.max(0, progress - (shot.shell ? 0.14 : 0.31)));
+      this.effects.lineStyle(shot.shell ? 5 : 2, shot.color, 0.56);
+      this.effects.lineBetween(tail.x, tail.y, head.x, head.y);
+      this.effects.fillStyle(0xfff1ca, 0.96);
+      this.effects.fillCircle(head.x, head.y, shot.shell ? 4 : 1.8);
+      if (shot.shell) {
+        this.effects.lineStyle(1.5, 0xffd18a, 0.8);
+        this.effects.strokeCircle(head.x, head.y, 6);
       }
       return true;
     });
