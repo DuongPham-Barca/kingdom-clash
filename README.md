@@ -38,4 +38,15 @@ Màn hình game hỗ trợ khung 9:16 cho OBS ở `http://localhost:5173/?obs=1`
 
 `KC_DEV_MODE=false` tắt endpoint mô phỏng và yêu cầu `KC_DATABASE_URL`. Không bật endpoint dev trên server công khai. Nếu bật dev mà không đặt `KC_DATABASE_URL`, server chạy chế độ RAM tạm thời và không khôi phục sau restart.
 
+## Test tự động luồng bình luận và quà mẫu
+
+Chạy ở gốc repo trong WSL sau `pnpm install`:
+
+```bash
+docker compose up -d --wait db
+pnpm test:mock-flow
+```
+
+Kịch bản tạo database tạm trong PostgreSQL của Compose và chạy một Rust server trên cổng riêng. Nó kiểm tra `#red` và `#blue`, số lính mỗi quà tạo ở trung lộ, lịch sử operator, quà trùng và kết nối lại Socket.IO sau restart. Kịch bản tự dọn tiến trình và database tạm khi kết thúc. Có thể chạy trong lúc game và dashboard dev đang mở.
+
 Database dev dùng cổng `25435` để tránh xung đột với dịch vụ PostgreSQL khác. Migration chạy tự động khi server khởi động. Để kiểm tra lưu kết quả nhanh, thêm `KC_DEV_MATCH_TICKS=20` vào lệnh chạy trên **database test riêng**; luật của trận được lưu trong database và được dùng lại khi phát lại. Xem giới hạn và cách khôi phục trong [docs/DATABASE.md](docs/DATABASE.md).

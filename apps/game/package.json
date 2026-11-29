@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc --noEmit && vite build",
-    "smoke:realtime": "node scripts/smoke-realtime.mjs"
+    "smoke:realtime": "node scripts/smoke-realtime.mjs",
+    "test:mock-flow": "node scripts/mock-gift-flow.mjs"
   },
   "dependencies": {
     "phaser": "3.90.0",

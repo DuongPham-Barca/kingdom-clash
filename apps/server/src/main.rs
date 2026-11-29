@@ -463,7 +463,8 @@ async fn main() -> anyhow::Result<()> {
     }
     let app = app.with_state(state).layer(cors).layer(socket_layer);
     let listener = tokio::net::TcpListener::bind(address).await?;
-    println!("kingdom-server listening on http://{address} (dev_mode={dev_mode})");
+    let bound_address = listener.local_addr()?;
+    println!("kingdom-server listening on http://{bound_address} (dev_mode={dev_mode})");
     axum::serve(listener, app).await?;
     Ok(())
 }

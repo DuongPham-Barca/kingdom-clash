@@ -6,6 +6,7 @@
     "dev:game": "pnpm --filter @kingdom-clash/game dev",
     "build:game": "pnpm --filter @kingdom-clash/game build",
     "dev:dashboard": "pnpm --filter @kingdom-clash/dashboard dev",
-    "build:dashboard": "pnpm --filter @kingdom-clash/dashboard build"
+    "build:dashboard": "pnpm --filter @kingdom-clash/dashboard build",
+    "test:mock-flow": "pnpm --filter @kingdom-clash/game test:mock-flow"
   }
 }
