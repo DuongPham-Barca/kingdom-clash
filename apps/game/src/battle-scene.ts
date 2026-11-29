@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import cannonUrl from './assets/rampart-cannon.webp?url';
 import troopsUrl from './assets/troops.webp?url';
 
 export type Team = 'red' | 'blue';
@@ -38,12 +39,30 @@ export class BattleScene extends Phaser.Scene {
 
   preload() {
     this.load.spritesheet('troops', troopsUrl, { frameWidth: 128, frameHeight: 128 });
+    this.load.image('rampart-cannon', cannonUrl);
   }
 
   create() {
+    this.addRampartCannons();
     this.shadows = this.add.graphics().setDepth(1);
     this.effects = this.add.graphics().setDepth(900);
     if (this.pending) this.setSnapshot(this.pending);
+  }
+
+  private addRampartCannons() {
+    // Anchors match the roof decks of the two gates in the battlefield plate.
+    const decks = [
+      { x: 31, y: 255, team: 'red', tint: 0xffc9a8 },
+      { x: 509, y: 254, team: 'blue', tint: 0xc6e8ff },
+    ] as const;
+    const shadows = this.add.graphics();
+    for (const { x, y, team, tint } of decks) {
+      shadows.fillStyle(0x070c15, 0.55);
+      shadows.fillEllipse(x, y - 1, 43, 7);
+      const cannon = this.add.image(x, y, 'rampart-cannon')
+        .setOrigin(0.5, 1).setFlipX(team === 'blue').setTint(tint).setDepth(2);
+      cannon.setScale(57 / cannon.width);
+    }
   }
 
   setSnapshot(snapshot: Snapshot) {

@@ -124,7 +124,7 @@ button { font: inherit; }
 .lane-count { color: #cad3e2; font-size: 2.15cqw; letter-spacing: normal; text-transform: none; font-variant-numeric: tabular-nums; }
 .lane-count[data-lead='red'] { color: var(--red); }
 .lane-count[data-lead='blue'] { color: var(--blue); }
-.lane-top { top: 23.8%; }
+.lane-top { top: 23.8%; left: 15%; }
 .lane-middle { top: 43%; }
 .lane-bottom { top: 59.8%; }
 
