@@ -137,7 +137,7 @@ impl Runtime {
                 let Some(team) = self.teams.get(&input.user_id).copied() else {
                     return (EventResponse::ignored("team_required"), vec![]);
                 };
-                let mapping = gift_engine::commands_for_gift(
+                let mapping = gift_engine::commands_for_mock_gift(
                     input.gift_id.as_deref().unwrap_or(""),
                     input.count,
                     team,
@@ -220,6 +220,15 @@ struct Snapshot {
     match_state: GameState,
 }
 
+#[derive(Serialize)]
+struct GiftNotice {
+    version: u8,
+    round: u64,
+    team: Team,
+    gift_id: String,
+    count: u8,
+}
+
 async fn current(State(state): State<AppState>) -> Json<Snapshot> {
     let runtime = state.runtime.lock().await;
     Json(Snapshot {
@@ -250,8 +259,25 @@ async fn dev_event(
         );
     }
     let mut runtime = state.runtime.lock().await;
+    let notice = input.gift_id.as_ref().and_then(|gift_id| {
+        runtime.teams.get(&input.user_id).map(|&team| GiftNotice {
+            version: 1,
+            round: runtime.match_state.round,
+            team,
+            gift_id: gift_id.clone(),
+            count: input.count,
+        })
+    });
     match runtime.accept_event(input).await {
-        Ok(response) => (StatusCode::OK, Json(response)),
+        Ok(response) => {
+            drop(runtime);
+            if response.reason == "gift_applied"
+                && let Some(notice) = notice
+            {
+                let _ = state.io.emit("match.gift.v1", &notice).await;
+            }
+            (StatusCode::OK, Json(response))
+        }
         Err(error) => {
             eprintln!("database event error: {error:#}");
             (

@@ -572,6 +572,8 @@ name = "gift-engine"
 version = "0.1.0"
 dependencies = [
  "game-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

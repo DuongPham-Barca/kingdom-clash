@@ -1,6 +1,6 @@
 # KINGDOM CLASH — Luật chơi v1
 
-**Trạng thái:** Luật cố định cho bản MVP **mô phỏng**. `Rules.version = 1`; server lưu `rules_json` theo từng vòng để phát lại đúng luật. Các ID quà `demo_*` không phải ID TikTok thật và chưa phải bảng giá trị thương mại.
+**Trạng thái:** Luật cố định cho bản MVP **mô phỏng**. `Rules.version = 1` và server lưu `rules_json` theo từng vòng để phát lại đúng luật. `demo_*` là mã hiệu ứng nội bộ. Mock có thêm danh mục ID TikTok dùng để diễn tập offline.
 
 ## 1. Trận đấu
 
@@ -52,6 +52,19 @@
 | `demo_strike` | Gây `min(15 × count, 100)` sát thương lên **mỗi** quân địch ở `middle` | Không đánh căn cứ, không tác động tuyến khác |
 
 ID không có trong bảng trả `unknown_gift`. Một quà hợp lệ có thể không thay đổi trạng thái thấy được nếu phe đã chạm trần quân, căn cứ đầy HP hoặc không có mục tiêu trúng đòn; response `gift_applied` nghĩa là **lệnh hợp lệ đã được áp dụng**, không cam kết luôn có hiệu ứng nhìn thấy.
+
+### Danh mục TikTok dùng để diễn tập
+
+Đối chiếu tên, ID và coin trong **Overlays → Gift Browser** của TikFinity Desktop ngày 29/11/2026. Số coin là tham chiếu của danh mục đã xem. Kiểm lại các quà xuất hiện trong phòng TikTok cụ thể khi chuyển sang thử LIVE. Cấu hình dùng chung cho game và Rust nằm ở `config/mock-tiktok-gifts.json`. [TikTok giải thích cách hiển thị coin](https://support.tiktok.com/en/live-gifts-wallet/gifts/gifts?lang=en)
+
+| Quà | ID | Coin tham chiếu | Hiệu ứng thử |
+| --- | --- | ---: | --- |
+| Rose | `5655` | 1 | Bộ binh ở Trung lộ |
+| Finger Heart | `5487` | 5 | Cung thủ ở Cầu đá |
+| Perfume | `5658` | 20 | Hồi HP căn cứ |
+| Hand Heart | `5660`, `5924` | 100 | Tập kích Trung lộ |
+| Galaxy | `11046` | 1.000 | Thiết giáp lớn ở Bến sông |
+| Lion | `6369` | 29.999 | Một tướng khổng lồ ở Trung lộ |
 
 ## 5. Thắng thua và ranh giới vòng
 

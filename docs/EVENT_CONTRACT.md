@@ -21,7 +21,7 @@
 | `user_id` | **Bắt buộc**, chuỗi UTF-8 1..128 byte, không có khoảng trắng đầu/cuối. Dùng để giữ phe trong một vòng. |
 | `kind` | **Bắt buộc**, `comment` hoặc `gift`. |
 | `comment` | Chỉ có ở `kind=comment`, chuỗi không chỉ gồm khoảng trắng, tối đa 256 byte. |
-| `gift_id` | Chỉ có ở `kind=gift`, chuỗi 1..128 byte, không có khoảng trắng đầu/cuối. Bản mock nhận ID `demo_*` trong `GAME_RULES.md`. |
+| `gift_id` | Chỉ có ở `kind=gift`, chuỗi 1..128 byte, không có khoảng trắng đầu/cuối. Bản mock nhận ID `demo_*` và ID trong `config/mock-tiktok-gifts.json`. |
 | `count` | Với gift: số nguyên 1..20, mặc định 1 nếu bỏ qua. Với comment: phải là 1 (hoặc bỏ qua). Là **số lượng mới của sự kiện**, không phải tổng combo lũy kế. |
 
 Không nhận trường lạ, trộn trường comment/gift hoặc payload sai kiểu. `source` **không** lấy từ request này: server gán cố định `mock`. Khi có adapter LIVE được duyệt, adapter phải tạo khóa sự kiện nguồn ổn định, đổi combo tích lũy thành `count` tăng thêm và đi qua cùng validation/mapping; không dùng ghép tên người xem + thời gian làm khóa chống trùng.
@@ -68,6 +68,16 @@ Namespace `/`, sự kiện **`match.snapshot.v1`**. Server gửi ngay khi kết 
 
 `outcome` là `null`, `red`, `blue` hoặc `draw`. `units` là trạng thái có thẩm quyền từ Rust. Client bỏ snapshot cũ hơn theo `(round, tick)`, dùng snapshot mới nhất để nội suy hình ảnh; khi reconnect nhận lại trạng thái đầy đủ. `GET /api/matches/current` trả cùng dạng snapshot để tải ban đầu. Frontend không tính sát thương/kết quả.
 
-## 5. Chưa có trong v1
+## 5. Thông báo quà mẫu tới màn phát
 
-Chưa phát `match.delta.v1`, `match.effect.v1`, `match.result.v1` hoặc `source.status.v1`; kiến trúc có dự kiến nhưng code hiện chỉ có snapshot. Chưa có API chính thức cho adapter LIVE, xác thực nguồn, chữ ký, rate limit, lịch sử đóng góp hay cursor đọc log. Không dùng endpoint mock như cổng công khai cho TikTok LIVE.
+Rust phát `match.gift.v1` trong namespace `/` sau khi xử lý thành công một quà từ nguồn mock. Payload gồm `version`, `round`, `team`, `gift_id` và `count`. Ví dụ:
+
+```json
+{"version":1,"round":2,"team":"red","gift_id":"5655","count":1}
+```
+
+Thông báo phục vụ hiệu ứng và bảng tác động. Quà trùng hoặc bị bỏ qua sẽ không phát thông báo. Payload không chứa mã người xem. Thông báo gửi theo thời gian thực và không phát lại khi kết nối lại. Số quân, sát thương và HP vẫn do snapshot Rust quyết định.
+
+## 6. Chưa có trong v1
+
+Chưa phát `match.delta.v1`, `match.effect.v1`, `match.result.v1` hoặc `source.status.v1`. Chưa có API chính thức cho adapter LIVE, xác thực nguồn, chữ ký, rate limit, lịch sử đóng góp hay cursor đọc log. Không dùng endpoint mock như cổng công khai cho TikTok LIVE.

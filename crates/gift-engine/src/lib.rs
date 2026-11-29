@@ -1,6 +1,27 @@
-//! Version 1 demo gift mapping. IDs are not TikTok gift IDs.
+//! Version 1 game effects and the offline gift catalog.
 
 use game_core::{Command, Lane, Team, UnitKind};
+use serde::Deserialize;
+use std::sync::LazyLock;
+
+#[derive(Deserialize)]
+struct MockGift {
+    ids: Vec<String>,
+    effect: String,
+}
+
+static MOCK_GIFTS: LazyLock<Vec<MockGift>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../config/mock-tiktok-gifts.json"))
+        .expect("valid bundled mock TikTok gift catalog")
+});
+
+pub fn commands_for_mock_gift(gift_id: &str, count: u8, team: Team) -> GiftMapping {
+    let effect = MOCK_GIFTS
+        .iter()
+        .find(|gift| gift.ids.iter().any(|id| id == gift_id))
+        .map_or(gift_id, |gift| gift.effect.as_str());
+    commands_for_gift(effect, count, team)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum GiftMapping {
@@ -64,6 +85,32 @@ pub fn commands_for_gift(gift_id: &str, count: u8, team: Team) -> GiftMapping {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_mock_ids_keep_their_configured_game_effects() {
+        for (id, effect) in [
+            ("5655", "demo_soldier"),
+            ("5487", "demo_archer"),
+            ("5658", "demo_heal"),
+            ("5660", "demo_strike"),
+            ("5924", "demo_strike"),
+            ("11046", "demo_tank"),
+            ("6369", "demo_hero"),
+        ] {
+            assert_eq!(
+                commands_for_mock_gift(id, 1, Team::Red),
+                commands_for_gift(effect, 1, Team::Red)
+            );
+        }
+        assert_eq!(
+            commands_for_mock_gift("6369", 5, Team::Blue),
+            GiftMapping::InvalidCount
+        );
+        assert_eq!(
+            commands_for_mock_gift("Rose", 1, Team::Blue),
+            GiftMapping::UnknownGift
+        );
+    }
 
     #[test]
     fn maps_known_ids_only() {

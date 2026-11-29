@@ -1,108 +1,29 @@
 import Phaser from 'phaser';
 import { io } from 'socket.io-client';
+import { BattleScene, type Lane, type Snapshot, type Team } from './battle-scene';
+import giftCatalog from '../../../config/mock-tiktok-gifts.json';
 import './style.css';
 
-type Team = 'red' | 'blue';
-type Lane = 'top' | 'middle' | 'bottom';
-type Kind = 'soldier' | 'archer' | 'tank' | 'hero';
-type Unit = { id: number; team: Team; lane: Lane; kind: Kind; hp: number; x: number };
-type MatchState = { tick: number; round: number; red_base_hp: number; blue_base_hp: number; units: Unit[]; outcome: 'red' | 'blue' | 'draw' | null };
-type Snapshot = { version: number; paused: boolean; rules: { max_ticks: number; base_hp: number }; match_state: MatchState };
+const serverUrl = import.meta.env.VITE_SERVER_URL || 'http://localhost:3000';
+const $ = (id: string) => document.getElementById(id)!;
+const teamNames: Record<Team, string> = { red: 'Hỏa Quốc', blue: 'Thủy Quốc' };
+const teamButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-team]'));
+const giftButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-gift]'));
+const quantityButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-count]'));
+const lanes = ['top', 'middle', 'bottom'] as const;
+const gifts = {
+  demo_soldier: { label: 'Bộ binh tiếp viện', icon: '⚔', lane: 'middle', action: 'spawn' },
+  demo_archer: { label: 'Cung thủ tiếp viện', icon: '🏹', lane: 'top', action: 'spawn' },
+  demo_tank: { label: 'Thiết giáp tiếp viện', icon: '🛡', lane: 'bottom', action: 'spawn' },
+  demo_hero: { label: 'Tướng xuất trận', icon: '♛', lane: 'middle', action: 'spawn' },
+  demo_heal: { label: 'Hồi máu căn cứ', icon: '✚', lane: 'middle', action: 'heal' },
+  demo_strike: { label: 'Tập kích trung lộ', icon: '✶', lane: 'middle', action: 'strike' },
+} satisfies Record<string, { label: string; icon: string; lane: Lane; action: 'spawn' | 'heal' | 'strike' }>;
+
+type GiftNotice = { version: number; round: number; team: Team; gift_id: string; count: number };
 type EventResponse = { version: number; status: 'accepted' | 'ignored'; reason: string };
 
-const serverUrl = import.meta.env.VITE_SERVER_URL || 'http://localhost:3000';
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const laneY: Record<Lane, number> = { top: 340, middle: 500, bottom: 660 };
-const color: Record<Team, number> = { red: 0xb92e32, blue: 0x2361a8 };
-
-if (new URLSearchParams(location.search).has('obs')) document.body.classList.add('obs');
-
-class BattleScene extends Phaser.Scene {
-  private movers = new Map<number, { x: number; targetX: number; unit: Unit }>();
-  private unitsGraphics!: Phaser.GameObjects.Graphics;
-
-  constructor() { super('battle'); }
-
-  create() {
-    const bg = this.add.graphics();
-    bg.fillGradientStyle(0x263130, 0x263130, 0x0d1117, 0x0d1117);
-    bg.fillRect(0, 0, 540, 960);
-    bg.fillStyle(0x35413c, 1);
-    bg.fillTriangle(0, 245, 115, 185, 220, 245);
-    bg.fillTriangle(180, 245, 337, 163, 540, 245);
-    bg.fillStyle(0x232e2c, 1);
-    bg.fillTriangle(0, 279, 181, 213, 325, 279);
-    bg.fillTriangle(270, 279, 455, 209, 540, 279);
-    bg.fillStyle(0x29372f, 1);
-    bg.fillRect(0, 285, 540, 490);
-    for (const y of Object.values(laneY)) {
-      bg.fillStyle(0x474b3a, 1);
-      bg.fillRoundedRect(38, y - 34, 464, 68, 32);
-      bg.lineStyle(2, 0xe1b554, 0.32);
-      bg.strokeRoundedRect(38, y - 34, 464, 68, 32);
-      bg.lineStyle(1, 0xe3d6a0, 0.15);
-      for (let x = 85; x < 480; x += 36) bg.lineBetween(x, y, x + 16, y);
-      this.drawBase(bg, 39, y, 0xb92e32);
-      this.drawBase(bg, 501, y, 0x2361a8);
-    }
-    bg.fillStyle(0x151b20, 1);
-    bg.fillRect(0, 790, 540, 170);
-    bg.lineStyle(2, 0xb89a67, 0.35);
-    bg.lineBetween(0, 789, 540, 789);
-    this.unitsGraphics = this.add.graphics();
-  }
-
-  private drawBase(g: Phaser.GameObjects.Graphics, x: number, y: number, c: number) {
-    g.fillStyle(0x071923, 0.9);
-    g.fillRoundedRect(x - 23, y - 29, 46, 58, 6);
-    g.fillStyle(c, 1);
-    g.fillTriangle(x - 18, y - 23, x, y - 44, x + 18, y - 23);
-    g.fillRect(x - 15, y - 22, 30, 40);
-    g.fillStyle(0xf8e6ad, 0.85);
-    g.fillRect(x - 4, y - 14, 8, 13);
-  }
-
-  setSnapshot(snapshot: Snapshot) {
-    const active = new Set<number>();
-    for (const unit of snapshot.match_state.units) {
-      active.add(unit.id);
-      const x = 75 + unit.x * 0.39;
-      const mover = this.movers.get(unit.id);
-      if (mover) {
-        mover.targetX = x;
-        mover.unit = unit;
-      } else {
-        this.movers.set(unit.id, { x, targetX: x, unit });
-      }
-    }
-    for (const id of this.movers.keys()) if (!active.has(id)) this.movers.delete(id);
-  }
-
-  update(_time: number, delta: number) {
-    const g = this.unitsGraphics;
-    g.clear();
-    for (const mover of this.movers.values()) {
-      mover.x = Phaser.Math.Linear(mover.x, mover.targetX, Math.min(1, delta / 130));
-      const { unit } = mover;
-      const x = mover.x;
-      const y = laneY[unit.lane] + (unit.id % 3 - 1) * 10;
-      const radius = unit.kind === 'hero' ? 16 : unit.kind === 'tank' ? 12 : unit.kind === 'archer' ? 8 : 9;
-      g.fillStyle(0x071923, 0.8);
-      g.fillCircle(x + 2, y + 4, radius + 3);
-      g.fillStyle(color[unit.team], 1);
-      g.fillCircle(x, y, radius);
-      g.lineStyle(2, 0xf8e6ad, unit.kind === 'hero' ? 1 : 0.38);
-      g.strokeCircle(x, y, radius);
-      if (unit.kind === 'hero') {
-        g.fillStyle(0xf8e6ad, 1);
-        g.fillTriangle(x - 7, y - 15, x, y - 25, x + 7, y - 15);
-      } else if (unit.kind === 'archer') {
-        g.lineStyle(2, 0xf8e6ad, 1);
-        g.lineBetween(x + (unit.team === 'red' ? 4 : -4), y - 5, x + (unit.team === 'red' ? 9 : -9), y + 5);
-      }
-    }
-  }
-}
+document.body.classList.toggle('obs', new URLSearchParams(location.search).has('obs'));
 
 const battle = new BattleScene();
 new Phaser.Game({
@@ -110,7 +31,7 @@ new Phaser.Game({
   parent: 'game',
   width: 540,
   height: 960,
-  backgroundColor: '#0d1117',
+  transparent: true,
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
   scene: [battle],
   render: { antialias: true },
@@ -118,38 +39,122 @@ new Phaser.Game({
 
 let latestRound = 0;
 let latestTick = 0;
+let impactRound = 0;
 let team: Team | null = null;
+let paused = false;
+let giftCount = 1;
 const viewerId = crypto.randomUUID();
-function showSnapshot(snapshot: Snapshot) {
-  if (snapshot.version !== 1) return;
-  const m = snapshot.match_state;
-  if (m.round < latestRound || (m.round === latestRound && m.tick < latestTick)) return;
-  if (latestRound > 0 && m.round > latestRound) {
-    team = null;
-    document.querySelectorAll('[data-team]').forEach(button => button.classList.remove('active'));
-    $('message').textContent = 'Vòng mới: chọn phe để gửi quà.';
-  }
-  latestRound = m.round;
-  latestTick = m.tick;
-  $('red-hp').textContent = String(m.red_base_hp);
-  $('blue-hp').textContent = String(m.blue_base_hp);
-  $('round').textContent = String(m.round).padStart(2, '0');
-  const seconds = Math.max(0, Math.ceil((snapshot.rules.max_ticks - m.tick) / 10));
-  $('timer').textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
-  $('red-bar').style.width = `${m.red_base_hp / snapshot.rules.base_hp * 50}%`;
-  $('blue-bar').style.width = `${m.blue_base_hp / snapshot.rules.base_hp * 50}%`;
-  const result = $('result');
-  result.hidden = m.outcome === null;
-  if (m.outcome) result.textContent = m.outcome === 'draw' ? 'HÒA TRẬN' : `${m.outcome === 'red' ? 'HỎA QUỐC' : 'THỦY QUỐC'} CHIẾN THẮNG`;
-  battle.setSnapshot(snapshot);
-  $('connection').textContent = snapshot.paused ? 'Đã tạm dừng' : socket.connected ? 'Đang trực tuyến' : 'Mất kết nối';
+const socket = io(serverUrl, { transports: ['websocket'], reconnection: true });
+
+function connectionStatus() {
+  const state = $('connection');
+  state.dataset.status = socket.connected ? (paused ? 'paused' : 'online') : 'waiting';
+  state.textContent = socket.connected ? (paused ? 'Tạm dừng' : 'Máy chủ online') : 'Đang kết nối lại';
 }
 
-const socket = io(serverUrl, { transports: ['websocket'], reconnection: true });
-socket.on('connect', () => { $('connection').textContent = 'Đang trực tuyến'; $('message').textContent = 'Đã kết nối server.'; });
-socket.on('disconnect', () => { $('connection').textContent = 'Mất kết nối'; $('message').textContent = 'Đang thử kết nối lại...'; });
+function resetImpact(round: number) {
+  if (round <= impactRound) return;
+  impactRound = round;
+  $('impact-list').replaceChildren();
+  $('impact-empty').hidden = false;
+}
+
+function showGift(notice: GiftNotice) {
+  if (notice.version !== 1 || notice.round < latestRound || notice.round < impactRound) return;
+  if (notice.team !== 'red' && notice.team !== 'blue') return;
+  const entry = giftCatalog.find(item => item.effect === notice.gift_id || item.ids.includes(notice.gift_id));
+  if (!entry || !Object.hasOwn(gifts, entry.effect)) return;
+  const gift = gifts[entry.effect as keyof typeof gifts];
+  resetImpact(notice.round);
+  if (notice.round === latestRound) battle.react(notice.team, gift.lane, gift.action);
+
+  const item = document.createElement('li');
+  item.className = notice.team;
+  item.classList.toggle('featured', entry.effect === 'demo_hero' || notice.count >= 5);
+  const icon = document.createElement('span');
+  icon.className = 'impact-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = gift.icon;
+  const label = document.createElement('strong');
+  label.textContent = `${entry.name} · ${gift.label}`;
+  const side = document.createElement('span');
+  side.className = 'impact-side';
+  side.textContent = `${teamNames[notice.team]}${notice.count > 1 ? ` ×${notice.count}` : ''}`;
+  item.append(icon, label, side);
+  const list = $('impact-list');
+  list.prepend(item);
+  while (list.children.length > 3) list.lastElementChild?.remove();
+  $('impact-empty').hidden = true;
+}
+
+function markTeam(selected: Team | null) {
+  team = selected;
+  $('controls').dataset.selectedTeam = selected ?? '';
+  for (const button of teamButtons) button.setAttribute('aria-pressed', String(button.dataset.team === team));
+}
+
+function showLaneCounts(units: Snapshot['match_state']['units']) {
+  const counts = { top: { red: 0, blue: 0 }, middle: { red: 0, blue: 0 }, bottom: { red: 0, blue: 0 } };
+  for (const unit of units) counts[unit.lane][unit.team]++;
+  for (const lane of lanes) {
+    const { red, blue } = counts[lane];
+    const count = $(`lane-${lane}-count`);
+    const label = `Đỏ ${red} · Xanh ${blue}`;
+    if (count.textContent !== label) count.textContent = label;
+    count.dataset.lead = red === blue ? 'even' : red > blue ? 'red' : 'blue';
+  }
+}
+
+function showSnapshot(snapshot: Snapshot) {
+  if (snapshot.version !== 1) return;
+  const match = snapshot.match_state;
+  if (match.round < latestRound || (match.round === latestRound && match.tick < latestTick)) return;
+  if (latestRound > 0 && match.round > latestRound) {
+    markTeam(null);
+    $('message').textContent = 'Vòng mới. Chọn phe để tiếp tục.';
+  }
+
+  latestRound = match.round;
+  latestTick = match.tick;
+  paused = snapshot.paused;
+  resetImpact(match.round);
+  $('red-hp').textContent = String(match.red_base_hp);
+  $('blue-hp').textContent = String(match.blue_base_hp);
+  $('round').textContent = String(match.round).padStart(2, '0');
+  const seconds = Math.max(0, Math.ceil((snapshot.rules.max_ticks - match.tick) / 10));
+  $('timer').textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+  $('timer').classList.toggle('closing', seconds <= 20);
+  showLaneCounts(match.units);
+  for (const [side, hp] of [['red', match.red_base_hp], ['blue', match.blue_base_hp]] as const) {
+    const ratio = Math.max(0, Math.min(1, hp / snapshot.rules.base_hp));
+    $(`${side}-bar`).style.transform = `scaleX(${ratio})`;
+  }
+
+  const result = $('result');
+  result.hidden = match.outcome === null;
+  result.dataset.outcome = match.outcome ?? '';
+  if (match.outcome) {
+    result.textContent = match.outcome === 'draw' ? 'Hòa trận' : `${teamNames[match.outcome]} chiến thắng`;
+  }
+  battle.setSnapshot(snapshot);
+  connectionStatus();
+}
+
+socket.on('connect', connectionStatus);
+socket.on('disconnect', connectionStatus);
 socket.on('match.snapshot.v1', showSnapshot);
-fetch(`${serverUrl}/api/matches/current`).then(r => r.json()).then(showSnapshot).catch(() => { $('message').textContent = 'Chưa kết nối được server Rust.'; });
+socket.on('match.gift.v1', showGift);
+fetch(`${serverUrl}/api/matches/current`).then(response => response.json()).then(showSnapshot)
+  .catch(() => { $('message').textContent = 'Chưa kết nối được máy chủ game.'; });
+
+const reasons: Record<string, string> = {
+  team_selected: 'Đã chọn phe. Bạn có thể gửi quà mẫu.',
+  already_on_team: 'Bạn đã ở phe này.',
+  team_locked: 'Phe đã khóa đến hết trận.',
+  team_required: 'Chọn Hỏa Quốc hoặc Thủy Quốc trước.',
+  match_finished: 'Trận đã kết thúc. Vui lòng đợi vòng mới.',
+  gift_applied: 'Đã gửi quà mẫu. Xem tác động trên chiến trường.',
+};
 
 async function sendEvent(body: Record<string, unknown>): Promise<EventResponse | null> {
   try {
@@ -158,27 +163,43 @@ async function sendEvent(body: Record<string, unknown>): Promise<EventResponse |
       body: JSON.stringify({ version: 1, event_id: crypto.randomUUID(), user_id: viewerId, ...body }),
     });
     const result = await response.json() as EventResponse;
-    $('message').textContent = response.ok ? `${result.status}: ${result.reason}` : `Lỗi ${response.status}: ${result.reason}`;
+    $('message').textContent = reasons[result.reason] ?? (response.ok ? 'Sự kiện bị bỏ qua.' : `Gửi sự kiện thất bại (${response.status}).`);
     return result;
-  } catch { $('message').textContent = 'Không gửi được sự kiện. Kiểm tra server và KC_DEV_MODE.'; return null; }
+  } catch {
+    $('message').textContent = 'Không gửi được sự kiện. Kiểm tra máy chủ và chế độ mock.';
+    return null;
+  }
 }
 
-document.querySelectorAll<HTMLButtonElement>('[data-team]').forEach(button => {
+for (const button of teamButtons) {
   button.addEventListener('click', async () => {
     const requested = button.dataset.team as Team;
     if (team && team !== requested) {
-      $('message').textContent = 'Phe đã khóa trong vòng này. Chọn lại ở vòng sau.';
+      $('message').textContent = reasons.team_locked;
       return;
     }
-    const requestedRound = latestRound;
-    const result = await sendEvent({ kind: 'comment', comment: requested === 'red' ? '#red' : '#blue' });
-    if (requestedRound === latestRound && (result?.reason === 'team_selected' || result?.reason === 'already_on_team')) {
-      team = requested;
-      document.querySelectorAll('[data-team]').forEach(b => b.classList.remove('active'));
-      button.classList.add('active');
-    }
+    const round = latestRound;
+    const result = await sendEvent({ kind: 'comment', comment: `#${requested}` });
+    if (round === latestRound && (result?.reason === 'team_selected' || result?.reason === 'already_on_team')) markTeam(requested);
   });
-});
-document.querySelectorAll<HTMLButtonElement>('[data-gift]').forEach(button => {
-  button.addEventListener('click', () => { void sendEvent({ kind: 'gift', gift_id: button.dataset.gift, count: 1 }); });
-});
+}
+
+for (const button of giftButtons) {
+  const entry = giftCatalog.find(item => item.effect === button.dataset.gift);
+  if (!entry) {
+    button.disabled = true;
+    continue;
+  }
+  button.querySelector('.gift-name')!.textContent = `${entry.name} · ${entry.coins.toLocaleString('vi-VN')} coin`;
+  button.addEventListener('click', () => {
+    const count = entry.effect === 'demo_hero' ? 1 : giftCount;
+    void sendEvent({ kind: 'gift', gift_id: entry.ids[0], count });
+  });
+}
+
+for (const button of quantityButtons) {
+  button.addEventListener('click', () => {
+    giftCount = Number(button.dataset.count);
+    for (const option of quantityButtons) option.setAttribute('aria-pressed', String(option === button));
+  });
+}

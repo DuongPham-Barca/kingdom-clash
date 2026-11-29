@@ -104,7 +104,7 @@ function comment(eventId, viewer, text) {
   return { version: 1, event_id: eventId, user_id: viewer, kind: 'comment', comment: text };
 }
 
-function gift(eventId, viewer, count, giftId = 'demo_soldier') {
+function gift(eventId, viewer, count, giftId = '5655') {
   return { version: 1, event_id: eventId, user_id: viewer, kind: 'gift', gift_id: giftId, count };
 }
 
@@ -155,6 +155,8 @@ async function runScenario(binary, dbPort) {
   const initialPacket = waitForSocket('match.snapshot.v1');
   socket.connect();
   assert.deepEqual(await initialPacket, initial, 'Snapshot ban đầu qua Socket.IO khác HTTP');
+  const giftNotices = [];
+  socket.on('match.gift.v1', notice => giftNotices.push(notice));
 
   const redGift = gift('red-gift', 'viewer-red', 2);
   const blueGift = gift('blue-gift', 'viewer-blue', 1);
@@ -166,7 +168,13 @@ async function runScenario(binary, dbPort) {
   assert.deepEqual(afterComments, initial, 'Chọn phe hoặc quà bị bỏ qua làm thay đổi trận');
   console.log('OK: bình luận chọn hai phe, từ chối quà thiếu phe và quà chưa cấu hình');
 
-  await expectEvent(redGift, 'accepted', 'gift_applied');
+  const [redNotice] = await Promise.all([
+    waitForSocket('match.gift.v1', notice => notice.team === 'red'),
+    expectEvent(redGift, 'accepted', 'gift_applied'),
+  ]);
+  assert.deepEqual(redNotice, {
+    version: 1, round: initial.match_state.round, team: 'red', gift_id: '5655', count: 2,
+  }, 'Thông báo quà gửi đến màn phát phải có đúng phe và số lượng, không kèm mã người xem');
   const afterRed = await request('/api/matches/current');
   expectNewSoldiers(baseline, afterRed.match_state.units, 'red', 2);
   await expectEvent(blueGift, 'accepted', 'gift_applied');
@@ -189,6 +197,11 @@ async function runScenario(binary, dbPort) {
   const next = await request('/api/matches/current');
   expectNewSoldiers(finalPacket.match_state.units, next.match_state.units, 'red', 1);
   console.log('OK: chống trùng trước và sau restart, tự nối lại Socket.IO và khôi phục phe');
+
+  await waitForSocket('match.snapshot.v1');
+  assert.deepEqual(giftNotices.map(({ team, count }) => [team, count]), [['red', 2], ['blue', 1], ['red', 1]],
+    'Chỉ quà được chấp nhận mới có thông báo trên màn phát');
+  console.log('OK: quà hợp lệ phát thông báo, quà trùng và quà bị bỏ qua không phát');
 
   const { events } = await request('/api/admin/history', { admin: true });
   assert.deepEqual(events.toReversed().map(({ actor_key, kind, status, reason, round }) => {
