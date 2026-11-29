@@ -63,6 +63,8 @@ pub struct Unit {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rules {
+    #[serde(default = "rules_version")]
+    pub version: u16,
     pub base_hp: i32,
     pub max_ticks: u64,
     pub wave_every_ticks: u64,
@@ -72,11 +74,34 @@ pub struct Rules {
 impl Default for Rules {
     fn default() -> Self {
         Self {
+            version: rules_version(),
             base_hp: 1000,
             max_ticks: 1800,
             wave_every_ticks: 80,
             max_units_per_team: 150,
         }
+    }
+}
+
+const fn rules_version() -> u16 {
+    1
+}
+
+impl Rules {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.version != 1 {
+            return Err("unsupported_rules_version");
+        }
+        if self.base_hp <= 0 {
+            return Err("base_hp_must_be_positive");
+        }
+        if self.max_ticks == 0 {
+            return Err("max_ticks_must_be_positive");
+        }
+        if self.max_units_per_team == 0 {
+            return Err("max_units_per_team_must_be_positive");
+        }
+        Ok(())
     }
 }
 
@@ -107,6 +132,7 @@ pub struct GameState {
     pub blue_base_hp: i32,
     pub units: Vec<Unit>,
     pub outcome: Option<Outcome>,
+    #[serde(skip_serializing)]
     next_unit_id: u64,
 }
 
@@ -440,5 +466,16 @@ mod tests {
         state.step(&rules);
         assert_eq!(state.blue_base_hp, 0);
         assert_eq!(state.outcome, Some(Outcome::Red));
+    }
+
+    #[test]
+    fn rules_version_and_limits_are_validated() {
+        let mut rules = Rules::default();
+        assert!(rules.validate().is_ok());
+        rules.version = 2;
+        assert_eq!(rules.validate(), Err("unsupported_rules_version"));
+        rules.version = 1;
+        rules.max_ticks = 0;
+        assert_eq!(rules.validate(), Err("max_ticks_must_be_positive"));
     }
 }

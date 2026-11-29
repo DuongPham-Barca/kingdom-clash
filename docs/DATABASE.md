@@ -1,0 +1,46 @@
+# PostgreSQL — schema và khôi phục trận
+
+**Trạng thái:** Đã triển khai cho một server, một trận hoạt động, nguồn sự kiện mô phỏng. Migrations ở `db/migrations/` và tự chạy khi server có `KC_DATABASE_URL`.
+
+## Bảng dữ liệu
+
+| Bảng | Dữ liệu chính | Ràng buộc |
+| --- | --- | --- |
+| `matches` | Số vòng, trạng thái, tick đã ghi, HP căn cứ, người thắng, thời gian, `rules_json` | Chỉ một trận `active`; mỗi vòng có một bản luật cố định và `rules_json.version`. |
+| `ingested_events` | ID sự kiện nguồn, người gửi, loại, payload, trạng thái, lý do, tick nhận | `UNIQUE(source, source_event_key)` chống áp dụng lại kể cả sau restart hoặc qua vòng mới. |
+| `match_commands` | Hành động chọn phe hoặc lệnh game, tick và thứ tự | Cùng transaction với sự kiện nguồn; `UNIQUE(source_event_id, action_no)`. |
+
+ID quà trong bản hiện tại là `demo_*`. Database này **không phải** sổ đối soát doanh thu hoặc quà thật từ TikTok.
+
+## Ghi dữ liệu trước khi áp dụng
+
+1. Server kiểm tra `EventInput`, tính hành động từ phe đã chọn và bảng quà mẫu.
+2. Transaction chèn `ingested_events`, rồi chèn toàn bộ `match_commands` tương ứng. Nếu khóa nguồn đã tồn tại, trả `duplicate_event` và không chạm engine.
+3. Commit thành công rồi mới áp dụng hành động vào RAM. Nếu transaction lỗi, API trả `503 database_unavailable`; trận không nhận hành động đó.
+4. Vòng trận ghi tick/HP mỗi 10 tick (khoảng 1 giây) và ghi kết quả ngay khi kết thúc. Khi ghi tiến độ lỗi, vòng trận tạm dừng để không chạy tiếp với trạng thái chưa được lưu.
+
+Một bình luận chọn phe được ghi thành hành động `SelectTeam`; quà được ghi thành `Game(Command)`. Vì vậy phe người xem cũng khôi phục được trước khi phát lại quà của họ.
+
+## Khởi động lại
+
+- Server tìm trận `active` gần nhất, đọc `rules_json`, phát lại lệnh theo `(tick_no, id)` từ đầu trận, chạy engine đến tick đã ghi gần nhất và tái tạo phe người xem.
+- Migration `0003_rules_version.sql` gắn `version=1` cho dữ liệu vòng cũ; server từ chối replay nếu gặp version luật chưa hỗ trợ.
+- Nếu có lệnh đã commit nhưng tiến độ tick chưa kịp ghi, server vẫn phát lại tới tick của lệnh đó. Phần diễn biến tự động sau checkpoint gần nhất có thể lùi tối đa khoảng 1 giây; không mất lệnh đã commit.
+- Nếu không có trận `active`, server tạo vòng mới với bản luật mặc định hoặc cấu hình dev đang dùng. Kết quả vòng cũ được giữ lại.
+- Chỉ chạy **một server** cho một database hiện tại. Chưa có khóa chủ sở hữu tiến trình hoặc cơ chế nhiều worker cùng trận.
+
+## Kiểm tra local
+
+```bash
+docker compose up -d db
+KC_DATABASE_URL=postgres://kingdom:kingdom_dev@localhost:25435/kingdom_clash KC_DEV_MODE=true cargo run -p kingdom-server
+```
+
+`KC_DEV_MATCH_TICKS=20` rút ngắn vòng **mới** trong dev để thử ghi kết quả. Vòng đang hoạt động luôn dùng `rules_json` đã lưu, dù biến môi trường đổi khi restart.
+
+## Việc còn lại trước khi dùng LIVE thật
+
+- Chính sách lưu/xóa payload bình luận và mã người xem; bản hiện tại giữ dữ liệu vô thời hạn.
+- Phiên LIVE, nguồn adapter đã xác minh, bảng cấu hình quà có phiên bản, đóng góp người xem và audit điều khiển.
+- Cơ chế một chủ sở hữu trận khi chạy nhiều tiến trình; backup/restore database và test tải.
+- Snapshot có kiểm soát nếu thời gian phát lại từ đầu trận tăng đáng kể.

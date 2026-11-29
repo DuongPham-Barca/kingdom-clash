@@ -1,0 +1,73 @@
+# KINGDOM CLASH — Hợp đồng sự kiện v1
+
+**Trạng thái:** Hợp đồng đã triển khai cho nguồn **mock** và snapshot Socket.IO. Adapter TikTok LIVE thật chưa có; không giả định webhook, ID quà hoặc trường combo của TikTok tương đương dữ liệu mẫu.
+
+## 1. Đầu vào HTTP mô phỏng
+
+`POST /api/dev/events` chỉ tồn tại khi `KC_DEV_MODE=true`. Gửi `Content-Type: application/json`.
+
+```json
+{"version":1,"event_id":"comment-0001","user_id":"viewer-42","kind":"comment","comment":"#red"}
+```
+
+```json
+{"version":1,"event_id":"gift-0002","user_id":"viewer-42","kind":"gift","gift_id":"demo_soldier","count":2}
+```
+
+| Trường | Quy tắc v1 |
+| --- | --- |
+| `version` | **Bắt buộc**, số nguyên `1`. Version khác trả `unsupported_version`. |
+| `event_id` | **Bắt buộc**, chuỗi UTF-8 1..128 byte, không có khoảng trắng đầu/cuối. Ổn định và duy nhất cho từng sự kiện nguồn. |
+| `user_id` | **Bắt buộc**, chuỗi UTF-8 1..128 byte, không có khoảng trắng đầu/cuối. Dùng để giữ phe trong một vòng. |
+| `kind` | **Bắt buộc**, `comment` hoặc `gift`. |
+| `comment` | Chỉ có ở `kind=comment`, chuỗi không chỉ gồm khoảng trắng, tối đa 256 byte. |
+| `gift_id` | Chỉ có ở `kind=gift`, chuỗi 1..128 byte, không có khoảng trắng đầu/cuối. Bản mock nhận ID `demo_*` trong `GAME_RULES.md`. |
+| `count` | Với gift: số nguyên 1..20, mặc định 1 nếu bỏ qua. Với comment: phải là 1 (hoặc bỏ qua). Là **số lượng mới của sự kiện**, không phải tổng combo lũy kế. |
+
+Không nhận trường lạ, trộn trường comment/gift hoặc payload sai kiểu. `source` **không** lấy từ request này: server gán cố định `mock`. Khi có adapter LIVE được duyệt, adapter phải tạo khóa sự kiện nguồn ổn định, đổi combo tích lũy thành `count` tăng thêm và đi qua cùng validation/mapping; không dùng ghép tên người xem + thời gian làm khóa chống trùng.
+
+## 2. Response HTTP
+
+Response v1 có dạng `{"version":1,"status":"accepted|ignored","reason":"reason_code"}`.
+
+| HTTP | `status` | Ý nghĩa |
+| --- | --- | --- |
+| `200` | `accepted` | Sự kiện hợp lệ, đã commit vào PostgreSQL (nếu cấu hình) và action đã áp dụng. |
+| `200` | `ignored` | Payload đúng dạng nhưng không tạo action: trùng ID, bình luận khác lệnh, chưa chọn phe, phe đã khóa, quà không hỗ trợ, trận đã kết thúc. Sự kiện mới dạng này vẫn được lưu cùng lý do. |
+| `400` | `ignored` | JSON sai/không đúng schema (`invalid_json`) hoặc validation từ chối (`unsupported_version`, `invalid_*`, `count_must_be_1_to_20`). Không ghi database. |
+| `503` | `ignored` | `database_unavailable`; transaction không commit, engine không nhận action. Client có thể thử lại cùng `event_id`. |
+
+Reason code gameplay hiện có: `team_selected`, `already_on_team`, `team_locked`, `comment_not_command`, `team_required`, `gift_applied`, `unknown_gift`, `invalid_gift_count`, `match_finished`, `duplicate_event`. `gift_applied` xác nhận lệnh hợp lệ, không bảo đảm hiệu ứng nhìn thấy nếu đã chạm trần quân/HP hoặc không có mục tiêu.
+
+## 3. Chống trùng, thứ tự và ranh giới trận
+
+- Khóa idempotency là `(source, event_id)`. Với PostgreSQL, unique constraint trên `ingested_events` là nguồn sự thật qua restart và nhiều vòng; RAM mode chỉ giữ khóa trong tiến trình.
+- Một transaction chèn sự kiện và toàn bộ action theo thứ tự, rồi commit **trước** khi engine thay đổi RAM. Action chọn phe cũng được lưu để phát lại trước quà sau restart.
+- Server sở hữu một trận tại một thời điểm và xử lý endpoint/tick dưới cùng mutex. Tick của action là `match_state.tick` khi server chấp nhận request. Không dùng timestamp do client tự khai báo để chọn vòng.
+- Sự kiện đến trong màn kết quả được ghi `match_finished` vào vòng cũ và không chuyển sang vòng mới. Gửi lại ID đó ở vòng sau vẫn là trùng.
+
+## 4. Socket.IO từ server tới game
+
+Namespace `/`, sự kiện **`match.snapshot.v1`**. Server gửi ngay khi kết nối và khoảng mỗi **200 ms**. Payload chính:
+
+```json
+{
+  "version": 1,
+  "paused": false,
+  "rules": {"version":1,"base_hp":1000,"max_ticks":1800,"wave_every_ticks":80,"max_units_per_team":150},
+  "match_state": {
+    "round": 1,
+    "tick": 0,
+    "red_base_hp": 1000,
+    "blue_base_hp": 1000,
+    "units": [],
+    "outcome": null
+  }
+}
+```
+
+`outcome` là `null`, `red`, `blue` hoặc `draw`. `units` là trạng thái có thẩm quyền từ Rust. Client bỏ snapshot cũ hơn theo `(round, tick)`, dùng snapshot mới nhất để nội suy hình ảnh; khi reconnect nhận lại trạng thái đầy đủ. `GET /api/matches/current` trả cùng dạng snapshot để tải ban đầu. Frontend không tính sát thương/kết quả.
+
+## 5. Chưa có trong v1
+
+Chưa phát `match.delta.v1`, `match.effect.v1`, `match.result.v1` hoặc `source.status.v1`; kiến trúc có dự kiến nhưng code hiện chỉ có snapshot. Chưa có API chính thức cho adapter LIVE, xác thực nguồn, chữ ký, rate limit, lịch sử đóng góp hay cursor đọc log. Không dùng endpoint mock như cổng công khai cho TikTok LIVE.

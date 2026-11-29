@@ -2,16 +2,27 @@ use std::{collections::HashMap, env, net::SocketAddr, sync::Arc, time::Duration}
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{State, rejection::JsonRejection},
     http::{HeaderValue, Method, StatusCode},
     routing::{get, post},
 };
-use event_gateway::{EventInput, EventKind, MemoryDeduper};
+use event_gateway::{EVENT_VERSION, EventInput, EventKind, MemoryDeduper};
 use game_core::{GameState, Rules, Team};
-use serde::Serialize;
+use gift_engine::GiftMapping;
+use serde::{Deserialize, Serialize};
 use socketioxide::{SocketIo, extract::SocketRef};
 use tokio::sync::Mutex;
 use tower_http::cors::CorsLayer;
+
+mod persistence;
+use persistence::{Database, apply_action};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+enum Action {
+    SelectTeam { user_id: String, team: Team },
+    Game(game_core::Command),
+}
 
 #[derive(Clone)]
 struct AppState {
@@ -26,6 +37,8 @@ struct Runtime {
     deduper: MemoryDeduper,
     paused: bool,
     finished_ticks: u32,
+    database: Option<Database>,
+    match_id: Option<i64>,
 }
 
 impl Runtime {
@@ -38,67 +51,143 @@ impl Runtime {
             deduper: MemoryDeduper::default(),
             paused: false,
             finished_ticks: 0,
+            database: None,
+            match_id: None,
         }
     }
 
-    fn advance(&mut self) {
+    fn with_database(
+        database: Database,
+        match_id: i64,
+        rules: Rules,
+        match_state: GameState,
+        teams: HashMap<String, Team>,
+    ) -> Self {
+        let mut runtime = Self::new();
+        runtime.database = Some(database);
+        runtime.match_id = Some(match_id);
+        runtime.rules = rules;
+        runtime.match_state = match_state;
+        runtime.teams = teams;
+        runtime
+    }
+
+    async fn advance(&mut self) -> anyhow::Result<()> {
         if self.paused {
-            return;
+            return Ok(());
         }
         if self.match_state.is_finished() {
             self.finished_ticks += 1;
             if self.finished_ticks >= 50 {
-                let next_round = self.match_state.round + 1;
+                let (match_id, next_round) = if let Some(db) = &self.database {
+                    let (id, round) = db.create_next_match(&self.rules).await?;
+                    (Some(id), round)
+                } else {
+                    (None, self.match_state.round + 1)
+                };
                 self.match_state = GameState::new(next_round, &self.rules);
+                self.match_id = match_id;
                 self.teams.clear();
                 self.finished_ticks = 0;
             }
         } else {
             self.match_state.step(&self.rules);
+            if let (Some(db), Some(id)) = (&self.database, self.match_id)
+                && (self.match_state.tick.is_multiple_of(10) || self.match_state.is_finished())
+            {
+                db.update_progress(id, &self.match_state).await?;
+            }
         }
+        Ok(())
     }
 
-    fn accept_event(&mut self, input: EventInput) -> EventResponse {
-        if !self.deduper.accept("mock", &input.event_id) {
-            return EventResponse::ignored("duplicate_event");
-        }
+    fn plan_event(&self, input: &EventInput) -> (EventResponse, Vec<Action>) {
         if self.match_state.is_finished() {
-            return EventResponse::ignored("match_finished");
+            return (EventResponse::ignored("match_finished"), vec![]);
         }
-        match input.kind {
+        match &input.kind {
             EventKind::Comment => {
                 let team = input
                     .comment
                     .as_deref()
                     .and_then(gift_engine::selected_team);
                 if let Some(team) = team {
-                    self.teams.insert(input.user_id, team);
-                    EventResponse::accepted("team_selected")
+                    if let Some(existing) = self.teams.get(&input.user_id) {
+                        return if *existing == team {
+                            (EventResponse::ignored("already_on_team"), vec![])
+                        } else {
+                            (EventResponse::ignored("team_locked"), vec![])
+                        };
+                    }
+                    (
+                        EventResponse::accepted("team_selected"),
+                        vec![Action::SelectTeam {
+                            user_id: input.user_id.clone(),
+                            team,
+                        }],
+                    )
                 } else {
-                    EventResponse::ignored("comment_not_command")
+                    (EventResponse::ignored("comment_not_command"), vec![])
                 }
             }
             EventKind::Gift => {
                 let Some(team) = self.teams.get(&input.user_id).copied() else {
-                    return EventResponse::ignored("team_required");
+                    return (EventResponse::ignored("team_required"), vec![]);
                 };
-                let commands = gift_engine::commands_for_gift(
+                let mapping = gift_engine::commands_for_gift(
                     input.gift_id.as_deref().unwrap_or(""),
                     input.count,
                     team,
                 );
+                let commands = match mapping {
+                    GiftMapping::Commands(commands) => commands,
+                    GiftMapping::UnknownGift => {
+                        return (EventResponse::ignored("unknown_gift"), vec![]);
+                    }
+                    GiftMapping::InvalidCount => {
+                        return (EventResponse::ignored("invalid_gift_count"), vec![]);
+                    }
+                };
                 if commands.is_empty() {
-                    return EventResponse::ignored("unknown_gift");
+                    return (EventResponse::ignored("unknown_gift"), vec![]);
                 }
-                self.match_state.apply(&self.rules, &commands);
-                EventResponse::accepted("gift_applied")
+                (
+                    EventResponse::accepted("gift_applied"),
+                    commands.into_iter().map(Action::Game).collect(),
+                )
             }
         }
+    }
+
+    async fn accept_event(&mut self, input: EventInput) -> anyhow::Result<EventResponse> {
+        let (response, actions) = self.plan_event(&input);
+        if let (Some(db), Some(id)) = (&self.database, self.match_id) {
+            if !db
+                .record_event(
+                    id,
+                    self.match_state.tick,
+                    &input,
+                    response.status,
+                    response.reason,
+                    &actions,
+                )
+                .await?
+            {
+                return Ok(EventResponse::ignored("duplicate_event"));
+            }
+        } else if !self.deduper.accept("mock", &input.event_id) {
+            return Ok(EventResponse::ignored("duplicate_event"));
+        }
+        for action in actions {
+            apply_action(&mut self.match_state, &mut self.teams, &self.rules, action);
+        }
+        Ok(response)
     }
 }
 
 #[derive(Serialize)]
 struct EventResponse {
+    version: u8,
     status: &'static str,
     reason: &'static str,
 }
@@ -106,12 +195,14 @@ struct EventResponse {
 impl EventResponse {
     fn accepted(reason: &'static str) -> Self {
         Self {
+            version: EVENT_VERSION,
             status: "accepted",
             reason,
         }
     }
     fn ignored(reason: &'static str) -> Self {
         Self {
+            version: EVENT_VERSION,
             status: "ignored",
             reason,
         }
@@ -122,6 +213,7 @@ impl EventResponse {
 struct Snapshot {
     version: u8,
     paused: bool,
+    rules: Rules,
     match_state: GameState,
 }
 
@@ -130,14 +222,24 @@ async fn current(State(state): State<AppState>) -> Json<Snapshot> {
     Json(Snapshot {
         version: 1,
         paused: runtime.paused,
+        rules: runtime.rules.clone(),
         match_state: runtime.match_state.clone(),
     })
 }
 
 async fn dev_event(
     State(state): State<AppState>,
-    Json(input): Json<EventInput>,
+    payload: Result<Json<EventInput>, JsonRejection>,
 ) -> (StatusCode, Json<EventResponse>) {
+    let Json(input) = match payload {
+        Ok(input) => input,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(EventResponse::ignored("invalid_json")),
+            );
+        }
+    };
     if let Err(reason) = input.validate() {
         return (
             StatusCode::BAD_REQUEST,
@@ -145,7 +247,25 @@ async fn dev_event(
         );
     }
     let mut runtime = state.runtime.lock().await;
-    (StatusCode::OK, Json(runtime.accept_event(input)))
+    match runtime.accept_event(input).await {
+        Ok(response) => (StatusCode::OK, Json(response)),
+        Err(error) => {
+            eprintln!("database event error: {error:#}");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(EventResponse::ignored("database_unavailable")),
+            )
+        }
+    }
+}
+
+async fn ready(State(state): State<AppState>) -> StatusCode {
+    let database = { state.runtime.lock().await.database.clone() };
+    match database {
+        Some(db) if db.ready().await => StatusCode::OK,
+        Some(_) => StatusCode::SERVICE_UNAVAILABLE,
+        None => StatusCode::OK,
+    }
 }
 
 async fn pause(State(state): State<AppState>) -> StatusCode {
@@ -159,16 +279,38 @@ async fn resume(State(state): State<AppState>) -> StatusCode {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> anyhow::Result<()> {
     let bind = env::var("KC_BIND").unwrap_or_else(|_| "127.0.0.1:3000".into());
     let address: SocketAddr = bind.parse()?;
     let dev_mode = env::var("KC_DEV_MODE").is_ok_and(|v| v == "true");
     let origin = env::var("KC_CORS_ORIGIN").unwrap_or_else(|_| "http://localhost:5173".into());
     let origin: HeaderValue = origin.parse()?;
 
+    let mut default_rules = Rules::default();
+    if dev_mode && let Ok(value) = env::var("KC_DEV_MATCH_TICKS") {
+        let ticks: u64 = value.parse()?;
+        if ticks == 0 {
+            anyhow::bail!("KC_DEV_MATCH_TICKS must be positive");
+        }
+        default_rules.max_ticks = ticks;
+    }
+    default_rules.validate().map_err(anyhow::Error::msg)?;
+    let runtime = if let Ok(url) = env::var("KC_DATABASE_URL") {
+        let db = Database::connect(&url).await?;
+        let (id, rules, match_state, teams) = db.load_or_create(&default_rules).await?;
+        Runtime::with_database(db, id, rules, match_state, teams)
+    } else if dev_mode {
+        eprintln!("KC_DATABASE_URL missing: dev-only RAM mode; progress will not survive restart");
+        let mut runtime = Runtime::new();
+        runtime.rules = default_rules.clone();
+        runtime.match_state = GameState::new(1, &default_rules);
+        runtime
+    } else {
+        anyhow::bail!("KC_DATABASE_URL is required when KC_DEV_MODE is false");
+    };
     let (socket_layer, io) = SocketIo::new_layer();
     let state = AppState {
-        runtime: Arc::new(Mutex::new(Runtime::new())),
+        runtime: Arc::new(Mutex::new(runtime)),
         io: io.clone(),
     };
     let connect_state = state.clone();
@@ -179,6 +321,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let snapshot = Snapshot {
                 version: 1,
                 paused: runtime.paused,
+                rules: runtime.rules.clone(),
                 match_state: runtime.match_state.clone(),
             };
             let _ = socket.emit("match.snapshot.v1", &snapshot);
@@ -193,10 +336,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             interval.tick().await;
             let snapshot = {
                 let mut runtime = tick_state.runtime.lock().await;
-                runtime.advance();
+                if let Err(error) = runtime.advance().await {
+                    eprintln!("database tick error: {error:#}");
+                    runtime.paused = true;
+                }
                 Snapshot {
                     version: 1,
                     paused: runtime.paused,
+                    rules: runtime.rules.clone(),
                     match_state: runtime.match_state.clone(),
                 }
             };
@@ -213,6 +360,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .allow_headers([axum::http::header::CONTENT_TYPE]);
     let mut app = Router::new()
         .route("/health/live", get(|| async { "ok" }))
+        .route("/health/ready", get(ready))
         .route("/api/matches/current", get(current));
     if dev_mode {
         app = app
@@ -239,6 +387,7 @@ mod tests {
         gift: Option<&str>,
     ) -> EventInput {
         EventInput {
+            version: EVENT_VERSION,
             event_id: id.into(),
             user_id: user.into(),
             kind,
@@ -248,18 +397,27 @@ mod tests {
         }
     }
 
-    #[test]
-    fn duplicate_gift_does_not_spawn_twice() {
+    #[tokio::test]
+    async fn duplicate_gift_does_not_spawn_twice() {
         let mut runtime = Runtime::new();
-        runtime.accept_event(input("a", "viewer", EventKind::Comment, Some("#red"), None));
+        runtime
+            .accept_event(input("a", "viewer", EventKind::Comment, Some("#red"), None))
+            .await
+            .unwrap();
         let gift = input("b", "viewer", EventKind::Gift, None, Some("demo_soldier"));
-        assert_eq!(runtime.accept_event(gift.clone()).status, "accepted");
-        assert_eq!(runtime.accept_event(gift).reason, "duplicate_event");
+        assert_eq!(
+            runtime.accept_event(gift.clone()).await.unwrap().status,
+            "accepted"
+        );
+        assert_eq!(
+            runtime.accept_event(gift).await.unwrap().reason,
+            "duplicate_event"
+        );
         assert_eq!(runtime.match_state.units.len(), 1);
     }
 
-    #[test]
-    fn gift_requires_team() {
+    #[tokio::test]
+    async fn gift_requires_team() {
         let mut runtime = Runtime::new();
         assert_eq!(
             runtime
@@ -270,8 +428,48 @@ mod tests {
                     None,
                     Some("demo_soldier")
                 ))
+                .await
+                .unwrap()
                 .reason,
             "team_required"
         );
+    }
+
+    #[tokio::test]
+    async fn team_is_locked_for_one_round() {
+        let mut runtime = Runtime::new();
+        let red = input("first", "viewer", EventKind::Comment, Some("#red"), None);
+        let blue = input("second", "viewer", EventKind::Comment, Some("#blue"), None);
+        assert_eq!(
+            runtime.accept_event(red).await.unwrap().reason,
+            "team_selected"
+        );
+        assert_eq!(
+            runtime.accept_event(blue).await.unwrap().reason,
+            "team_locked"
+        );
+        assert_eq!(runtime.teams.get("viewer"), Some(&Team::Red));
+    }
+
+    #[tokio::test]
+    async fn hero_combo_has_explicit_rejection_reason() {
+        let mut runtime = Runtime::new();
+        runtime
+            .accept_event(input(
+                "team",
+                "viewer",
+                EventKind::Comment,
+                Some("#red"),
+                None,
+            ))
+            .await
+            .unwrap();
+        let mut gift = input("combo", "viewer", EventKind::Gift, None, Some("demo_hero"));
+        gift.count = 2;
+        assert_eq!(
+            runtime.accept_event(gift).await.unwrap().reason,
+            "invalid_gift_count"
+        );
+        assert!(runtime.match_state.units.is_empty());
     }
 }

@@ -1,0 +1,64 @@
+# KINGDOM CLASH — Luật chơi v1
+
+**Trạng thái:** Luật cố định cho bản MVP **mô phỏng**. `Rules.version = 1`; server lưu `rules_json` theo từng vòng để phát lại đúng luật. Các ID quà `demo_*` không phải ID TikTok thật và chưa phải bảng giá trị thương mại.
+
+## 1. Trận đấu
+
+| Thuộc tính | Giá trị v1 |
+| --- | --- |
+| Phe | Hỏa Quốc (`red`) và Thủy Quốc (`blue`) |
+| Tuyến | `top`, `middle`, `bottom` |
+| Máu mỗi căn cứ | 1000 HP |
+| Thời lượng | 1800 tick, mỗi tick 100 ms ≈ 3 phút |
+| Nghỉ sau kết quả | 50 tick ≈ 5 giây, rồi tự mở vòng mới |
+| Đợt quân tự động | Tick 1, 81, 161...; mỗi phe nhận 1 bộ binh trên mỗi tuyến |
+| Giới hạn quân | 150 quân sống mỗi phe, tính chung cả ba tuyến |
+| Bề rộng chiến trường | Tọa độ logic `x = 0..1000`; quân đỏ đi từ trái sang phải, xanh đi ngược lại |
+
+`KC_DEV_MATCH_TICKS` chỉ rút ngắn **vòng mới** khi `KC_DEV_MODE=true`. Vòng đang chạy dùng `rules_json` đã lưu. `Rules.validate()` từ chối version không hỗ trợ, HP/thời lượng/giới hạn quân không dương.
+
+## 2. Chọn phe bằng bình luận
+
+- Cú pháp sau khi bỏ khoảng trắng đầu/cuối và chuyển chữ thường: `#red`, `red`, `#do`, `đỏ` → đỏ; `#blue`, `blue`, `#xanh`, `xanh` → xanh.
+- Lần chọn phe hợp lệ đầu tiên khóa người xem vào phe đó cho **vòng hiện tại**. Lặp lại cùng phe trả `already_on_team`; cố đổi phe trả `team_locked`. Cả hai không tạo action mới.
+- Bình luận khác trả `comment_not_command`. Quà từ người chưa chọn phe trả `team_required`.
+- Sang vòng mới, lựa chọn phe được xóa; người xem chọn lại. Khóa chống trùng `event_id` vẫn tồn tại qua vòng mới khi có PostgreSQL.
+
+## 3. Quân và chiến đấu
+
+| Loại quân | HP | Sát thương đòn chính | Tốc độ x/tick | Tầm đánh | Nhịp đánh |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `soldier` | 100 | 12 | 5 | 26 | 10 tick |
+| `archer` | 65 | 9 | 4 | 110 | 12 tick |
+| `tank` | 280 | 10 | 2 | 28 | 14 tick |
+| `hero` | 350 | 24 | 5 | 48 | 9 tick |
+
+- Quân tìm kẻ địch còn sống **cùng tuyến**, chọn mục tiêu gần nhất theo khoảng cách; nếu bằng nhau chọn ID nhỏ hơn. Trong tầm thì đánh khi hết hồi chiêu, ngoài tầm thì tiến về phía đối phương.
+- Khi tới vùng căn cứ địch (`red x >= 960`, `blue x <= 40`) mà không có mục tiêu cùng tuyến trong tầm, quân đánh căn cứ bằng sát thương đòn chính theo nhịp đánh.
+- Tướng khi đánh trúng mục tiêu chính và kỹ năng đã hồi sẽ gây thêm **15 sát thương** cho từng kẻ địch khác cùng tuyến trong bán kính logic **100** quanh tướng. Kỹ năng hồi **50 tick**. Kỹ năng không kích hoạt riêng khi tướng đang di chuyển hoặc đánh căn cứ.
+- Trong một tick: sinh đợt quân → chụp vị trí/mục tiêu → quyết định di chuyển/đòn đánh → cộng sát thương → loại quân HP ≤ 0 → kiểm tra kết quả. Lệnh quà được áp dụng ngay sau khi sự kiện được ghi bền vững, trước tick kế tiếp.
+
+## 4. Quà mẫu và giới hạn
+
+`count` của sự kiện quà là **số lượng mới của chính sự kiện đó**, trong khoảng 1..20; không phải tổng combo lũy kế. Adapter LIVE tương lai phải chuyển dữ liệu nền tảng thành số lượng tăng thêm trước khi gửi vào game. Một `event_id` chỉ được xử lý một lần.
+
+| ID quà mẫu | Hành động cho phe đã chọn | Giới hạn |
+| --- | --- | --- |
+| `demo_soldier` | Thêm `count` bộ binh ở `middle` | Tối đa 20/event và trần 150 quân/phe |
+| `demo_archer` | Thêm `count` cung thủ ở `top` | Như trên |
+| `demo_tank` | Thêm `count` thiết giáp ở `bottom` | Như trên |
+| `demo_hero` | Thêm 1 tướng ở `middle` | Chỉ nhận `count=1`; giá trị khác trả `invalid_gift_count` |
+| `demo_heal` | Hồi căn cứ `min(40 × count, 300)` HP | Không vượt HP tối đa 1000 |
+| `demo_strike` | Gây `min(15 × count, 100)` sát thương lên **mỗi** quân địch ở `middle` | Không đánh căn cứ, không tác động tuyến khác |
+
+ID không có trong bảng trả `unknown_gift`. Một quà hợp lệ có thể không thay đổi trạng thái thấy được nếu phe đã chạm trần quân, căn cứ đầy HP hoặc không có mục tiêu trúng đòn; response `gift_applied` nghĩa là **lệnh hợp lệ đã được áp dụng**, không cam kết luôn có hiệu ứng nhìn thấy.
+
+## 5. Thắng thua và ranh giới vòng
+
+- Trận kết thúc khi một căn cứ chạm 0 HP hoặc đến `max_ticks`. So sánh HP còn lại: đỏ nhiều hơn thắng đỏ, xanh nhiều hơn thắng xanh, bằng nhau hòa. HP căn cứ không xuống dưới 0.
+- Trong 5 giây màn kết quả, sự kiện mới trả `match_finished` và không tác động vòng kế tiếp. `event_id` đã nhận vẫn bị coi là đã dùng.
+- Khi server dùng PostgreSQL, sự kiện và action được commit trước khi đổi trạng thái RAM. Restart phát lại action cùng tick theo thứ tự lưu, bằng đúng bản luật của vòng đó. Tiến độ tự động được checkpoint mỗi 10 tick.
+
+## 6. Giới hạn của v1
+
+Chưa có doanh thu/giá trị quà, phần thưởng, xếp hạng đóng góp, chống spam theo người xem, cân bằng qua dữ liệu LIVE thực tế hoặc nhiều trận song song. Các chỉ số trên chỉ dùng thử luồng gameplay; mọi thay đổi luật phải tăng version và có đường nâng cấp dữ liệu phát lại trước khi triển khai.

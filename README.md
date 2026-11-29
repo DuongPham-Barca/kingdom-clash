@@ -1,14 +1,15 @@
 # KINGDOM CLASH
 
-Codebase bản đầu cho game LIVE 2 phe, 3 tuyến. Engine và server viết bằng Rust; màn hình game dùng Phaser 3 + TypeScript. Hiện dùng sự kiện mô phỏng, chưa kết nối TikTok LIVE thật. Xem [kiến trúc](docs/ARCHITECTURE.md) và [lịch sử triển khai](review/).
+Codebase bản đầu cho game LIVE 2 phe, 3 tuyến. Engine và server viết bằng Rust; màn hình game dùng Phaser 3 + TypeScript. Hiện dùng sự kiện mô phỏng, chưa kết nối TikTok LIVE thật. PostgreSQL lưu sự kiện, lệnh và kết quả; server có thể phát lại trận khi khởi động lại. Xem [kiến trúc](docs/ARCHITECTURE.md), [luật chơi v1](docs/GAME_RULES.md), [hợp đồng sự kiện v1](docs/EVENT_CONTRACT.md), [database](docs/DATABASE.md) và [lịch sử triển khai](review/).
 
 ## Chạy thử trên WSL
 
-Cần Rust stable, Node.js và pnpm. Mở hai terminal tại thư mục dự án:
+Cần Rust stable, Node.js, pnpm và Docker. Mở hai terminal tại thư mục dự án:
 
 ```bash
 cargo test --workspace
-KC_DEV_MODE=true cargo run -p kingdom-server
+docker compose up -d db
+KC_DATABASE_URL=postgres://kingdom:kingdom_dev@localhost:25435/kingdom_clash KC_DEV_MODE=true cargo run -p kingdom-server
 ```
 
 ```bash
@@ -21,7 +22,9 @@ Mở `http://localhost:5173`. Nút mô phỏng trên trang game gửi sự kiệ
 ```bash
 curl -X POST http://localhost:3000/api/dev/events \
   -H 'content-type: application/json' \
-  -d '{"event_id":"demo-1","user_id":"viewer-1","kind":"comment","comment":"#red"}'
+  -d '{"version":1,"event_id":"demo-1","user_id":"viewer-1","kind":"comment","comment":"#red"}'
 ```
 
-`KC_DEV_MODE=false` tắt endpoint mô phỏng. Không bật endpoint này trên server công khai. Phiên bản hiện tại giữ trận và khóa chống trùng trong RAM; migration PostgreSQL đã được phác thảo nhưng chưa kết nối database, nên khởi động lại sẽ tạo trận mới. Không dùng bản này để đối soát quà thật.
+`KC_DEV_MODE=false` tắt endpoint mô phỏng và yêu cầu `KC_DATABASE_URL`. Không bật endpoint dev trên server công khai. Nếu bật dev mà không đặt `KC_DATABASE_URL`, server chạy chế độ RAM tạm thời và không khôi phục sau restart.
+
+Database dev dùng cổng `25435` để tránh xung đột với dịch vụ PostgreSQL khác. Migration chạy tự động khi server khởi động. Để kiểm tra lưu kết quả nhanh, thêm `KC_DEV_MATCH_TICKS=20` vào lệnh chạy trên **database test riêng**; luật của trận được lưu trong database và được dùng lại khi phát lại. Xem giới hạn và cách khôi phục trong [docs/DATABASE.md](docs/DATABASE.md).
