@@ -89,7 +89,7 @@ impl Database {
         rules.validate().map_err(anyhow::Error::msg)?;
         let series = read_series_key(&row);
         anyhow::ensure!(
-            (rules.version == 4) == series.is_some(),
+            rules.has_series() == series.is_some(),
             "missing or unexpected series for match {id}"
         );
         runtime.install_round(Some(id), round, rules, series);
@@ -184,7 +184,7 @@ impl Database {
                 return round_identity(&successor);
             }
         }
-        let key = if rules.version == 4 && key.is_none() {
+        let key = if rules.has_series() && key.is_none() {
             let id = sqlx::query_scalar("INSERT INTO game_series DEFAULT VALUES RETURNING id")
                 .fetch_one(&mut *tx)
                 .await?;
@@ -371,7 +371,7 @@ pub fn apply_actions(
     for action in actions {
         match action {
             Action::SelectTeam { user_id, team } => {
-                if rules.version == 4 {
+                if rules.has_series() {
                     tracker.register(&user_id);
                 }
                 teams.insert(user_id, team);
@@ -385,7 +385,7 @@ pub fn apply_actions(
             Action::Game(command) => effective |= state.apply(rules, &[command]),
         }
     }
-    if rules.version == 4 {
+    if rules.has_series() {
         if effective && let Some(&team) = teams.get(actor) {
             tracker.support(actor, team);
         }

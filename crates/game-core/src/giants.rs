@@ -494,6 +494,7 @@ mod tests {
         let (mut state, mut rules) = setup();
         rules.version = 2;
         rules.phase_5b = None;
+        rules.phase_5d = None;
         assert!(rules.validate().is_ok());
         let command = Command::SummonGiant {
             team: Team::Red,

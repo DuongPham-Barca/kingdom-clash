@@ -433,6 +433,7 @@ async function runGiants(binary, dbPort) {
     await stopServer();
     const legacyRules = { ...initial.rules, version };
     delete legacyRules.phase_5b;
+    delete legacyRules.phase_5d;
     if (version === 1) delete legacyRules.phase_5a;
     const rulesJson = JSON.stringify(legacyRules).replaceAll("'", "''");
     updateFixture(`UPDATE matches SET status = 'finished', ended_at = now() WHERE status = 'active';
@@ -474,7 +475,7 @@ async function runSeries(binary, dbPort) {
   });
   const ready = waitForSocket('match.snapshot.v1');
   socket.connect();
-  assert.equal((await ready).rules.version, 4);
+  assert.ok((await ready).series, 'Luật đang chạy cần hỗ trợ loạt thắng 2/3');
 
   async function restart(prepare, filter = () => true) {
     await Promise.all([waitForSocket('disconnect'), stopServer()]);
@@ -608,13 +609,95 @@ async function runSeries(binary, dbPort) {
   console.log('OK: chốt 2–0, mở đúng một loạt mới 0–0');
 }
 
+async function runSupplyCart(binary, dbPort) {
+  const address = await startServer(binary, dbPort, '127.0.0.1:0');
+  baseUrl = `http://${address}`;
+  const current = () => request('/api/matches/current');
+  const control = action => request(`/api/admin/${action}`, { admin: true, method: 'POST', status: 204 });
+  const cartOf = snapshot => snapshot.match_state.supply_cart;
+
+  socket = io(baseUrl, {
+    transports: ['websocket'], autoConnect: false, timeout,
+    reconnectionDelay: 100, reconnectionDelayMax: 300, randomizationFactor: 0,
+  });
+  const firstPacket = waitForSocket('match.snapshot.v1');
+  socket.connect();
+  assert.equal((await firstPacket).rules.version, 5);
+
+  async function restart(prepare) {
+    await Promise.all([waitForSocket('disconnect'), stopServer()]);
+    if (prepare) prepare();
+    const recorded = waitForSocket('match.snapshot.v1', () => true, 'khôi phục trạng thái xe');
+    await startServer(binary, dbPort, address);
+    return recorded;
+  }
+  const jump = tick => restart(() => setCheckpoint(tick));
+  // A short goal and slower cart let time-staggered mock troops enter the area in separate stages.
+  await restart(() => updateFixture(`UPDATE matches SET paused = true,
+    rules_json = jsonb_set(rules_json || '{"wave_every_ticks": 0}'::jsonb, '{phase_5d}',
+      (rules_json->'phase_5d') || '{"red_goal_x":470,"blue_goal_x":530,"speed":1}'::jsonb)
+    WHERE status = 'active'`));
+  await expectEvent(comment('cart-team-red', 'cart-red', 'đỏ'), 'accepted', 'team_selected');
+  await expectEvent(comment('cart-team-blue', 'cart-blue', 'xanh'), 'accepted', 'team_selected');
+
+  await jump(400);
+  await expectEvent(gift('cart-red-escort', 'cart-red', 1, 'demo_tank'), 'accepted', 'gift_applied');
+  await control('resume');
+  await expectEvent(comment('cart-reinforcement-vote', 'cart-red', 'sông'), 'accepted', 'vote_recorded');
+  await control('pause');
+  await jump(435);
+  await expectEvent(gift('cart-blue-leader', 'cart-blue', 1, 'demo_tank'), 'accepted', 'gift_applied');
+  await jump(445);
+  await expectEvent(gift('cart-blue-wave', 'cart-blue', 3, 'demo_tank'), 'accepted', 'gift_applied');
+
+  const scheduled = await jump(599);
+  assert.deepEqual([cartOf(scheduled).status, cartOf(scheduled).x], ['waiting', 500]);
+  assert.deepEqual(scheduled.match_state.reinforcements.last_vote.red, { lane: 'bottom', spawned: 2 });
+  const headingLeft = waitForSocket('match.snapshot.v1', pkt => cartOf(pkt)?.control === 'red', 'Hỏa Quốc kéo xe');
+  const tied = waitForSocket('match.snapshot.v1', pkt => cartOf(pkt)?.control === 'contested', 'hai phe tranh xe');
+  await control('resume');
+  assert.ok(cartOf(await headingLeft).x < 500);
+  const contested = await tied;
+  assert.ok(cartOf(contested).x < 500 && cartOf(contested).x > 470);
+  assert.equal(cartOf(contested).red_units, cartOf(contested).blue_units);
+
+  await control('pause');
+  const paused = await current();
+  assert.equal(paused.paused, true);
+  assert.equal(cartOf(paused).control, 'contested');
+  const resumedState = await jump(paused.match_state.tick);
+  assert.deepEqual(resumedState, paused);
+
+  const goingRight = waitForSocket('match.snapshot.v1', pkt => cartOf(pkt)?.control === 'blue', 'Thủy Quốc giành lại xe', 10_000);
+  const delivered = waitForSocket('match.snapshot.v1', pkt => cartOf(pkt)?.status === 'delivered', 'giao hàng Bến Sông', 15_000);
+  await control('resume');
+  const turned = await goingRight;
+  assert.ok(cartOf(turned).blue_units > cartOf(turned).red_units);
+  assert.ok(cartOf(turned).x < 530);
+  const result = await delivered;
+  assert.deepEqual([cartOf(result).team, cartOf(result).spawned, cartOf(result).x], ['blue', 3, 530]);
+  const priorIds = new Set(turned.match_state.units.map(unit => unit.id));
+  assert.deepEqual(result.match_state.units.filter(unit => !priorIds.has(unit.id)).map(unit =>
+    [unit.team, unit.lane, unit.kind]), [['blue', 'bottom', 'tank'], ['blue', 'bottom', 'soldier'], ['blue', 'bottom', 'soldier']]);
+  assert.deepEqual([result.series.red_wins, result.series.blue_wins], [0, 0]);
+
+  await control('pause');
+  const persisted = await current();
+  const recovered = await jump(persisted.match_state.tick);
+  assert.deepEqual(recovered, persisted);
+  assert.equal(cartOf(recovered).tick, cartOf(result).tick);
+  console.log('OK: phiếu sông gọi hai quân, xe đi trái, đứng khi hòa quân rồi đổi sang phải');
+  console.log('OK: giao hàng cho Thủy Quốc một lần, sinh đúng 1 thiết giáp và 2 bộ binh, restart giữ nguyên kết quả');
+}
+
 try {
   const dbPort = /^127\.0\.0\.1:(\d+)$/.exec(compose('port', 'db', '5432').trim())?.[1];
   assert.ok(dbPort, 'Cần dịch vụ db local. Chạy docker compose up -d --wait db.');
   const binary = buildServer();
   compose('exec', '-T', 'db', 'createdb', '-U', 'kingdom', database);
   databaseCreated = true;
-  if (process.argv.includes('--series')) await runSeries(binary, dbPort);
+  if (process.argv.includes('--cart')) await runSupplyCart(binary, dbPort);
+  else if (process.argv.includes('--series')) await runSeries(binary, dbPort);
   else if (process.argv.includes('--giants')) await runGiants(binary, dbPort);
   else if (process.argv.includes('--reinforcements')) await runReinforcements(binary, dbPort);
   else await runScenario(binary, dbPort);
@@ -624,7 +707,9 @@ try {
   if (databaseCreated) compose('exec', '-T', 'db', 'dropdb', '-U', 'kingdom', database);
 }
 
-if (process.argv.includes('--series')) {
+if (process.argv.includes('--cart')) {
+  console.log('PASS: Phase 5D — hộ tống xe tiếp tế ở Bến Sông');
+} else if (process.argv.includes('--series')) {
   console.log('PASS: Phase 5C — thắng 2/3 và tổng kết loạt');
 } else if (process.argv.includes('--giants')) {
   console.log('PASS: Phase 5B — quà lớn triệu hồi lính khổng lồ và tung đòn riêng');

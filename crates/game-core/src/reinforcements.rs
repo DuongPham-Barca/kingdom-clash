@@ -148,16 +148,26 @@ impl GameState {
         Ok(())
     }
 
-    pub(crate) fn advance_reinforcements(&mut self, rules: &Rules) {
-        let Some((config, mut phase)) = rules.phase_5a.as_ref().zip(self.reinforcements.take())
-        else {
+    pub(crate) fn advance_objectives(&mut self, rules: &Rules) {
+        // Sample the escort after combat and knockback, before any objective spawns.
+        let delivery = self.advance_supply_cart(rules);
+        let mut phase = self.reinforcements.take();
+        if !self.is_finished()
+            && let Some((config, phase)) = rules.phase_5a.as_ref().zip(phase.as_mut())
+        {
+            self.advance_flag(rules, config, &mut phase.flag);
+        }
+        if let Some(team) = delivery {
+            self.deliver_supply_cart(rules, team);
+        }
+
+        let Some((config, mut phase)) = rules.phase_5a.as_ref().zip(phase) else {
             return;
         };
         if self.is_finished() {
             phase.vote = None;
             phase.ballots.clear();
         } else {
-            self.advance_flag(rules, config, &mut phase.flag);
             if phase
                 .vote
                 .as_ref()
@@ -479,6 +489,7 @@ mod tests {
             version: 1,
             phase_5a: None,
             phase_5b: None,
+            phase_5d: None,
             ..rules()
         };
         assert!(rules.validate().is_ok());

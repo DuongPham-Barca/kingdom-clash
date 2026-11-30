@@ -1,6 +1,6 @@
 # KINGDOM CLASH — Luật chơi
 
-**Trạng thái** Bản mô phỏng dùng phiên bản luật 4 cho loạt mới. Các mục 1–5 mô tả luật chung. Server lưu phiên bản và cấu hình theo từng vòng để phát lại đúng luật. `demo_*` là mã hiệu ứng nội bộ. Mock có thêm danh mục ID TikTok dùng để diễn tập offline.
+**Trạng thái** Bản mô phỏng dùng phiên bản luật 5 cho loạt mới. Các mục 1–5 mô tả luật chung. Server lưu phiên bản và cấu hình theo từng vòng để phát lại đúng luật. `demo_*` là mã hiệu ứng nội bộ. Mock có thêm danh mục ID TikTok dùng để diễn tập offline.
 
 ## 1. Trận đấu
 
@@ -88,7 +88,7 @@ ID không có trong bảng trả `unknown_gift`. Một quà hợp lệ có thể
 - Vùng cảnh báo được khóa khi bắt đầu lấy đà. Rust xét lại quân trong vùng ở tick tung đòn. Cả hai kỹ năng tác động quân, còn đòn thường áp dụng luật tấn công căn cứ hiện có.
 - Vòng v1/v2 giữ ánh xạ Galaxy → thiết giáp thường, Lion → tướng thường. Hai alias `demo_tank` và `demo_hero` luôn dùng quân thường. Xem [đặc tả và nghiệm thu Phase 5B](PHASE_5B_GIANT_GIFT_UNITS.md) để biết thông số đầy đủ.
 
-## 8. Loạt thắng 2/3 trong luật v4
+## 8. Loạt thắng 2/3 từ luật v4
 
 - Phe thắng hai trận trước thắng loạt. Trận hòa giữ tỷ số và đánh lại cùng lượt. Từng trận theo luật HP căn cứ hiện có.
 - Phe người xem và biệt danh mock giữ đến hết loạt. Quân, HP, cờ và số phiếu reset giữa các trận. Màn kết quả chờ 6 giây giữa các trận và 12 giây giữa các loạt. Pause giữ thời gian chờ còn lại.
@@ -96,6 +96,13 @@ ID không có trong bảng trả `unknown_gift`. Một quà hợp lệ có thể
 - Điều quân nổi bật tính phiếu cuối giúp xuất quân. Hỗ trợ nổi bật tính quà thật sự tạo tác động, tối đa ba điểm mỗi người mỗi trận. Tổng kết loạt cộng điểm của các trận phân thắng bại.
 - [Đặc tả Phase 5C](PHASE_5C_BEST_OF_THREE_RECAP.md) có quy tắc hòa điểm, hiển thị và ca kiểm thử.
 
-## 9. Giới hạn hiện tại
+## 9. Xe tiếp tế Bến Sông trong luật v5
+
+- Xe xuất hiện một lần tại tick 600, ở x = 500 trên Bến Sông. Từ tick 601, xét quân sống cùng tuyến trong bán kính 130 quanh xe sau chiến đấu và đẩy lùi. Mọi đơn vị tính một quân.
+- Phe có đa số kéo xe 5 đơn vị mỗi tick về mốc của mình. Hỏa Quốc nhận hàng tại x = 375 và Thủy Quốc tại x = 625. Xe giữ vị trí khi hai phe ngang quân hoặc vùng trống, và đổi hướng ngay khi bên kia giành đa số.
+- Giao hàng cấp một thiết giáp rồi tối đa hai bộ binh ở phía căn cứ nhà trên Bến Sông, trong giới hạn quân còn trống. Thứ tự cùng tick là cờ Trung Lộ, xe tiếp tế, rồi viện binh bỏ phiếu. Xe hết hạn trước bước di chuyển của tick 1100 và đóng ngay khi trận kết thúc.
+- Xe reset theo trận, kể cả lượt đánh lại vì hòa. Loạt v4 đang chơi kết thúc theo luật đã lưu. [Đặc tả Phase 5D](PHASE_5D_SUPPLY_CART_ESCORT.md) có thông số và ca nghiệm thu.
+
+## 10. Giới hạn hiện tại
 
 Chưa có doanh thu/giá trị quà, phần thưởng, xếp hạng đóng góp, giới hạn tốc độ gửi sự kiện, cân bằng qua dữ liệu LIVE thực tế hoặc nhiều trận song song. Các chỉ số trên chỉ dùng thử luồng gameplay; mọi thay đổi luật phải tăng version và có đường nâng cấp dữ liệu phát lại trước khi triển khai.

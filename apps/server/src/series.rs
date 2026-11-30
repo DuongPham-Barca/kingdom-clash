@@ -253,13 +253,13 @@ impl RoundTracker {
     }
 
     pub fn step(&mut self, state: &mut GameState, teams: &HashMap<String, Team>, rules: &Rules) {
-        let ballots = if rules.version == 4 {
+        let ballots = if rules.has_series() {
             state.closing_ballots().cloned()
         } else {
             None
         };
         state.step(rules);
-        if rules.version != 4 {
+        if !rules.has_series() {
             return;
         }
         self.observe(state);

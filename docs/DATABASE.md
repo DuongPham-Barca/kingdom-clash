@@ -49,6 +49,11 @@ Một bình luận chọn phe được ghi thành hành động `SelectTeam`; qu
 - Khởi động lại đọc các lựa chọn phe đã ghi trong loạt trước khi phát lại trận hiện tại. Điểm hỗ trợ dựa vào kết quả áp dụng nhóm lệnh của từng sự kiện, điểm điều quân dựa vào phiếu cuối lúc gửi viện binh. Bản phát lại tính cùng một đường chạy với mock.
 - Khi đang hiện kết quả, `next_round_at_ms` giữ thời điểm mở trận tiếp theo hoặc `recap_remaining_ms` giữ khoảng thời gian đã pause. Pause/resume đổi hai trường cùng giao dịch nhật ký operator. Khi hết giờ chờ, tạo trận kế tiếp và liên kết trận trước trong một giao dịch.
 
+### Xe tiếp tế trong luật v5
+
+- Cấu hình xe nằm trong `rules_json.phase_5d`. Cùng một bước tick dựng lại vị trí xe, phe hộ tống và đợt quân thưởng trong lần chạy trực tiếp hoặc phát lại. Xe không cần bản ghi hoặc migration riêng.
+- Loạt đang dở tiếp tục dùng cấu hình đã lưu cho các trận kế tiếp. Loạt mới nhận luật mặc định v5.
+
 ## Kiểm tra local
 
 ```bash

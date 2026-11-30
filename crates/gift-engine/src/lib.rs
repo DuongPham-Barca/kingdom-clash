@@ -23,7 +23,7 @@ fn mock_gift(gift_id: &str) -> Option<&'static MockGift> {
 }
 
 pub fn giant_kind_for_mock_gift(gift_id: &str, rules_version: u16) -> Option<UnitKind> {
-    if !matches!(rules_version, 3 | 4) {
+    if !(3..=5).contains(&rules_version) {
         return None;
     }
     mock_gift(gift_id).and_then(|gift| gift.giant)
@@ -137,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn versions_three_and_four_trigger_giants_from_the_catalog_ids() {
+    fn supported_versions_trigger_giants_from_the_catalog_ids() {
         for (id, kind) in [
             ("11046", UnitKind::GiantGuard),
             ("6369", UnitKind::GiantWarlord),

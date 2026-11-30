@@ -83,9 +83,15 @@ Từ luật v3, `rules.phase_5b` lưu thông số lính khổng lồ. Hai loại
 
 `match_state.giant_impacts` có thể xuất hiện khi có tín hiệu tung đòn trong 10 tick gần nhất. Mỗi phần tử có `unit_id`, `sequence`, `tick`, `kind`, `lane`, `team`, `area` và `hit_count`. Dùng bộ `(round, unit_id, sequence)` để phát hiệu ứng một lần. Snapshot đầu từ phiên Socket.IO mới khôi phục trạng thái báo đòn và đánh dấu tín hiệu cũ đã thấy.
 
-Vòng luật v4 có thêm `series` ở cấp snapshot. Trường này có các giá trị `id` của loạt, `slot` từ 1 đến 3, `attempt` từ 1, `red_wins`, `blue_wins` và `winner` khi đã chốt loạt. `games` liệt kê những lượt phân thắng bại theo thứ tự. `draws` có ba bộ đếm số lần hòa theo lượt.
+Vòng từ luật v4 có thêm `series` ở cấp snapshot. Trường này có các giá trị `id` của loạt, `slot` từ 1 đến 3, `attempt` từ 1, `red_wins`, `blue_wins` và `winner` khi đã chốt loạt. `games` liệt kê những lượt phân thắng bại theo thứ tự. `draws` có ba bộ đếm số lần hòa theo lượt.
 
 `series.recap` chỉ có trong màn kết quả, gồm `outcome`, `remaining_seconds`, `highlight` và `awards` của trận. `series.highlight` và `series.awards` là thống kê cả loạt sau khi có đội thắng. Điểm nổi bật chứa mốc thua sâu nhất và mốc vượt lên, mỗi mốc có tick và HP hai bên. Danh hiệu chứa biệt danh mock, phe và điểm. ID người xem nội bộ chỉ dùng phía server. Vòng v1–v3 không có trường `series`.
+
+Trong luật v5, `rules.phase_5d` chứa `spawn_tick`, `expires_tick`, `spawn_x`, hai mốc `red_goal_x` và `blue_goal_x`, `radius` và `speed`. `match_state.supply_cart` có `x`, `red_units`, `blue_units` và `status`. Trường này được bỏ qua khi luật cũ đang chạy hoặc giới hạn tick của trận không vượt mốc mở xe.
+
+- `waiting` là đang chờ mở. `active` gửi thêm `control` bằng `idle`, `contested`, `red` hoặc `blue`. Số quân là số đã xét ngay trước bước di chuyển ở tick đó. Tick mở xe có số quân bằng 0, xét quyền từ tick sau.
+- `delivered` gửi `team`, `tick` và `spawned`, kể cả khi đội hình đã đầy. `expired` gửi tick hết hạn. `closed` là trận đã đóng mục tiêu đang chờ hoặc đang hoạt động.
+- HTTP và Socket.IO dùng chung trạng thái này. Client nội suy vị trí xe và hiển thị kết quả gần nhất từ tick đã ghi.
 
 ## 5. Thông báo quà mẫu tới màn phát
 

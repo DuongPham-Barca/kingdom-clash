@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import type { SeriesSnapshot } from './series-recap';
+import { cartResultTicks, type CartRules, type CartSnapshot } from './supply-cart';
 import cannonUrl from './assets/rampart-cannon.webp?url';
 import soldierSwingUrl from './assets/soldier-swing.webp?url';
 import troopsUrl from './assets/troops.webp?url';
@@ -34,10 +35,11 @@ export type Snapshot = {
   version: number;
   paused: boolean;
   series?: SeriesSnapshot;
-  rules: { version: number; max_ticks: number; base_hp: number; phase_5a?: { flag_hold_ticks: number } };
+  rules: { version: number; max_ticks: number; base_hp: number; phase_5a?: { flag_hold_ticks: number }; phase_5d?: CartRules };
   match_state: {
     tick: number; round: number; red_base_hp: number; blue_base_hp: number;
     units: Unit[]; outcome: Team | 'draw' | null; reinforcements?: Reinforcements; giant_impacts?: GiantImpact[];
+    supply_cart?: CartSnapshot;
   };
 };
 
@@ -78,6 +80,7 @@ export class BattleScene extends Phaser.Scene {
   private giantFlashes = new Map<number, { impact: GiantImpact; elapsed: number }>();
   private giantSequences = new Map<number, number>();
   private elapsedSinceSnapshot = 0;
+  private cartView?: { cart: CartSnapshot; rules: CartRules; x: number };
   private round = 0;
   private tick = 0;
   private running = false;
@@ -118,7 +121,7 @@ export class BattleScene extends Phaser.Scene {
     }
   }
 
-  setSnapshot(snapshot: Snapshot, playGiantImpacts = false) {
+  setSnapshot(snapshot: Snapshot, animateSnapshot = false) {
     if (!this.effects) {
       this.pending = snapshot;
       return;
@@ -129,20 +132,21 @@ export class BattleScene extends Phaser.Scene {
     const continuous = sameRound && elapsedTicks >= 0 && elapsedTicks <= 6;
     const animate = continuous && !this.motionPreference.matches;
     this.running = !snapshot.paused && outcome === null;
+    this.observeCart(snapshot, this.running && continuous && animateSnapshot);
     if (!sameRound) {
       for (const { sprite } of this.movers.values()) sprite.destroy();
       this.movers.clear();
       this.giantSequences.clear();
       this.round = round;
     }
-    if (!continuous || !playGiantImpacts || outcome) this.giantFlashes.clear();
+    if (!continuous || !animateSnapshot || outcome) this.giantFlashes.clear();
     if (!continuous) this.clearEffects();
-    if (!sameRound || tick !== this.tick || !playGiantImpacts) this.elapsedSinceSnapshot = 0;
+    if (!sameRound || tick !== this.tick || !animateSnapshot) this.elapsedSinceSnapshot = 0;
     this.tick = tick;
     for (const impact of giant_impacts ?? []) {
       if (impact.sequence <= (this.giantSequences.get(impact.unit_id) ?? 0)) continue;
       this.giantSequences.set(impact.unit_id, impact.sequence);
-      if (animate && playGiantImpacts && !outcome) {
+      if (animate && animateSnapshot && !outcome) {
         this.giantFlashes.set(impact.unit_id, { impact, elapsed: 0 });
       }
     }
@@ -184,6 +188,68 @@ export class BattleScene extends Phaser.Scene {
         sprite.destroy();
       }
       this.movers.delete(id);
+    }
+  }
+
+  private observeCart(snapshot: Snapshot, interpolate: boolean) {
+    const rules = snapshot.rules.phase_5d;
+    const { supply_cart: cart, tick, outcome } = snapshot.match_state;
+    const shown = cart?.status === 'active' || (cart?.status === 'delivered' && tick - cart.tick < cartResultTicks);
+    if (!rules || !cart || !shown || outcome) {
+      this.cartView = undefined;
+      return;
+    }
+    const x = interpolate && this.cartView ? this.cartView.x : unitX(cart.x);
+    this.cartView = { cart, rules, x };
+  }
+
+  private drawSupplyCart(delta: number) {
+    const view = this.cartView;
+    if (!view) return;
+    const { cart, rules } = view;
+    const target = unitX(cart.x);
+    view.x += (target - view.x) * (this.motionPreference.matches ? 1 : damping(delta, 88));
+    const x = view.x;
+    const y = laneY.bottom + 36;
+    const left = unitX(rules.red_goal_x);
+    const right = unitX(rules.blue_goal_x);
+    const control = cart.status === 'active' ? cart.control : cart.status === 'delivered' ? cart.team : 'idle';
+    const color = control === 'red' || control === 'blue' ? accent[control] : 0xe6bb75;
+
+    this.effects.lineStyle(4, 0x101423, 0.78);
+    this.effects.lineBetween(left, y + 9, right, y + 9);
+    this.effects.lineStyle(1, 0xe4c494, 0.66);
+    this.effects.lineBetween(left, y + 9, right, y + 9);
+    for (const [goal, side] of [[left, 'red'], [right, 'blue']] as const) {
+      this.effects.fillStyle(0x101423, 0.91);
+      this.effects.fillCircle(goal, y + 9, 5);
+      this.effects.lineStyle(1.5, accent[side], 0.94);
+      this.effects.strokeCircle(goal, y + 9, 5);
+    }
+
+    this.effects.fillStyle(0x070a12, 0.8);
+    this.effects.fillEllipse(x, y + 9, 36, 8);
+    // Gold-edged freight crates and axle keep the silhouette readable at phone size.
+    this.effects.fillStyle(0x332217, 1);
+    this.effects.fillRoundedRect(x - 16, y - 9, 32, 14, 2);
+    this.effects.fillStyle(0xac7041, 1);
+    this.effects.fillRoundedRect(x - 12, y - 15, 23, 10, 2);
+    this.effects.fillStyle(0xebc17c, 1);
+    this.effects.fillRect(x - 9, y - 14, 2, 10);
+    this.effects.fillRect(x + 6, y - 14, 2, 10);
+    this.effects.fillRect(x - 15, y - 5, 30, 2);
+    this.effects.fillStyle(0x292425, 1);
+    this.effects.fillCircle(x - 10, y + 5, 5);
+    this.effects.fillCircle(x + 10, y + 5, 5);
+    this.effects.lineStyle(1.2, 0xd8b382, 1);
+    this.effects.strokeCircle(x - 10, y + 5, 5);
+    this.effects.strokeCircle(x + 10, y + 5, 5);
+    this.effects.fillStyle(color, 1);
+    if (cart.status === 'delivered') {
+      this.effects.fillCircle(x, y - 21, 3);
+    } else if (control === 'red' || control === 'blue') {
+      const sign = control === 'red' ? -1 : 1;
+      this.effects.fillTriangle(x + sign * 23, y - 4, x + sign * 17, y - 8, x + sign * 17, y);
     }
   }
 
@@ -356,6 +422,7 @@ export class BattleScene extends Phaser.Scene {
       }
       return true;
     });
+    this.drawSupplyCart(delta);
   }
 
   private drawGiantWarning(unit: Unit, area: SkillArea, charge: number) {

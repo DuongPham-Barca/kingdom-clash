@@ -3,6 +3,7 @@ import { io } from 'socket.io-client';
 import { BattleScene, type GiantKind, type Lane, type Snapshot, type Team } from './battle-scene';
 import giftCatalog from '../../../config/mock-tiktok-gifts.json';
 import { showSeries } from './series-recap';
+import { showSupplyCart } from './supply-cart';
 import './style.css';
 
 const serverUrl = import.meta.env.VITE_SERVER_URL || 'http://localhost:3000';
@@ -218,6 +219,7 @@ function showSnapshot(snapshot: Snapshot, fromSocket = false) {
     ? String(snapshot.series.slot) + '/3'
     : String(match.round).padStart(2, '0');
   showSeries(snapshot.series, snapshot.paused);
+  showSupplyCart(snapshot);
   const seconds = Math.max(0, Math.ceil((snapshot.rules.max_ticks - match.tick) / 10));
   $('timer').textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   $('timer').classList.toggle('closing', seconds <= 20);
@@ -233,7 +235,7 @@ function showSnapshot(snapshot: Snapshot, fromSocket = false) {
   if (match.outcome) {
     result.textContent = match.outcome === 'draw' ? 'Hòa trận' : `${teamNames[match.outcome]} chiến thắng`;
   }
-  const hasGiantGifts = snapshot.rules.version === 3 || snapshot.rules.version === 4;
+  const hasGiantGifts = snapshot.rules.version >= 3;
   if (giantGiftsActive !== hasGiantGifts) {
     giantGiftsActive = hasGiantGifts;
     $('stage').toggleAttribute('data-giant-lanes', hasGiantGifts);

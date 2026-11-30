@@ -4,9 +4,11 @@ use serde::{Deserialize, Serialize};
 
 mod giants;
 mod reinforcements;
+mod supply_cart;
 
 pub use giants::{GiantBlock, GiantRules, SkillImpact};
 pub use reinforcements::{Phase5aRules, Reinforcements, VoteError};
+pub use supply_cart::{CartControl, CartStatus, SupplyCart, SupplyCartRules};
 
 pub const FIELD_WIDTH: i32 = 1000;
 
@@ -83,18 +85,21 @@ pub struct Rules {
     pub phase_5a: Option<Phase5aRules>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase_5b: Option<GiantRules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_5d: Option<SupplyCartRules>,
 }
 
 impl Default for Rules {
     fn default() -> Self {
         Self {
-            version: 4,
+            version: 5,
             base_hp: 1000,
             max_ticks: 1800,
             wave_every_ticks: 80,
             max_units_per_team: 150,
             phase_5a: Some(Phase5aRules::default()),
             phase_5b: Some(GiantRules::default()),
+            phase_5d: Some(SupplyCartRules::default()),
         }
     }
 }
@@ -104,19 +109,28 @@ const fn legacy_rules_version() -> u16 {
 }
 
 impl Rules {
+    pub fn has_series(&self) -> bool {
+        matches!(self.version, 4 | 5)
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !(1..=4).contains(&self.version) {
+        if !(1..=5).contains(&self.version) {
             return Err("unsupported_rules_version");
         }
         match (self.version, &self.phase_5a) {
             (1, None) => {}
-            (2..=4, Some(config)) => config.validate()?,
+            (2..=5, Some(config)) => config.validate()?,
             _ => return Err("invalid_phase_5a_config"),
         }
         match (self.version, &self.phase_5b) {
             (1 | 2, None) => {}
-            (3 | 4, Some(config)) => config.validate()?,
+            (3..=5, Some(config)) => config.validate()?,
             _ => return Err("invalid_phase_5b_config"),
+        }
+        match (self.version, &self.phase_5d) {
+            (1..=4, None) => {}
+            (5, Some(config)) => config.validate()?,
+            _ => return Err("invalid_phase_5d_config"),
         }
         if self.base_hp <= 0 {
             return Err("base_hp_must_be_positive");
@@ -166,6 +180,8 @@ pub struct GameState {
     pub reinforcements: Option<Reinforcements>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub giant_impacts: Vec<SkillImpact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supply_cart: Option<SupplyCart>,
     #[serde(skip_serializing)]
     next_unit_id: u64,
 }
@@ -181,6 +197,11 @@ impl GameState {
             outcome: None,
             reinforcements: rules.phase_5a.as_ref().map(|_| Reinforcements::default()),
             giant_impacts: Vec::new(),
+            supply_cart: rules
+                .phase_5d
+                .as_ref()
+                .filter(|config| rules.max_ticks > config.spawn_tick)
+                .map(|config| SupplyCart::new(config.spawn_x)),
             next_unit_id: 1,
         }
     }
@@ -345,7 +366,7 @@ impl GameState {
         }
         self.units.retain(|u| u.hp > 0);
         self.finish_if_needed(rules);
-        self.advance_reinforcements(rules);
+        self.advance_objectives(rules);
     }
 
     fn spawn(&mut self, team: Team, lane: Lane, kind: UnitKind, rules: &Rules) -> bool {
@@ -398,6 +419,9 @@ impl GameState {
         if self.red_base_hp <= 0 || self.blue_base_hp <= 0 || self.tick >= rules.max_ticks {
             self.units.retain(|unit| unit.giant.is_none());
             self.giant_impacts.clear();
+            if let Some(cart) = self.supply_cart.as_mut() {
+                cart.close();
+            }
             self.outcome = Some(match self.red_base_hp.cmp(&self.blue_base_hp) {
                 std::cmp::Ordering::Greater => Outcome::Red,
                 std::cmp::Ordering::Less => Outcome::Blue,
@@ -607,11 +631,12 @@ mod tests {
     fn rules_version_and_limits_are_validated() {
         let mut rules = Rules::default();
         assert!(rules.validate().is_ok());
-        rules.version = 5;
+        rules.version = 6;
         assert_eq!(rules.validate(), Err("unsupported_rules_version"));
         rules.version = 1;
         rules.phase_5a = None;
         rules.phase_5b = None;
+        rules.phase_5d = None;
         rules.max_ticks = 0;
         assert_eq!(rules.validate(), Err("max_ticks_must_be_positive"));
     }

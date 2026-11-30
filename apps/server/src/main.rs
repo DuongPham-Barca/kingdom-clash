@@ -53,7 +53,7 @@ impl Runtime {
         Self {
             match_state: GameState::new(1, &rules),
             next_rules: rules.clone(),
-            series: (rules.version == 4).then(|| Series::new(SeriesKey::first(1))),
+            series: rules.has_series().then(|| Series::new(SeriesKey::first(1))),
             rules,
             teams: HashMap::new(),
             tracker: RoundTracker::default(),
@@ -164,7 +164,7 @@ impl Runtime {
             } else {
                 let next_series_id = self.series.as_ref().map_or(1, |series| series.key.id + 1);
                 let key = continuing
-                    .or_else(|| (rules.version == 4).then(|| SeriesKey::first(next_series_id)));
+                    .or_else(|| rules.has_series().then(|| SeriesKey::first(next_series_id)));
                 (None, self.match_state.round + 1, key)
             };
             self.install_round(match_id, round, rules, key);
@@ -695,10 +695,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cart_starts_on_a_new_series_after_the_v4_series_finishes() {
+        let next_rules = Rules::default();
+        let old_rules = Rules {
+            version: 4,
+            phase_5d: None,
+            ..next_rules.clone()
+        };
+        let mut runtime = Runtime::new(next_rules);
+        runtime.install_round(None, 1, old_rules, Some(SeriesKey::first(1)));
+        for expected_version in [4, 5] {
+            runtime.match_state.blue_base_hp = 0;
+            runtime.advance().await.unwrap();
+            let (_, timer) = runtime.series.as_mut().unwrap().current.as_mut().unwrap();
+            *timer = BreakTimer::Deadline(0);
+            runtime.advance().await.unwrap();
+            assert_eq!(runtime.rules.version, expected_version);
+            assert_eq!(
+                runtime.match_state.supply_cart.is_some(),
+                expected_version == 5
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn stored_v2_round_keeps_ordinary_galaxy_and_lion_mappings() {
         let mut saved_rules = serde_json::to_value(Rules::default()).unwrap();
         saved_rules["version"] = 2.into();
         saved_rules.as_object_mut().unwrap().remove("phase_5b");
+        saved_rules.as_object_mut().unwrap().remove("phase_5d");
         let rules: Rules = serde_json::from_value(saved_rules).unwrap();
         rules.validate().unwrap();
         let mut runtime = Runtime::new(rules);
