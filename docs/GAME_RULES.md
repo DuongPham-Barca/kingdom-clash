@@ -1,6 +1,6 @@
 # KINGDOM CLASH — Luật chơi
 
-**Trạng thái** Bản mô phỏng dùng phiên bản luật 3 cho vòng mới. Các mục 1–5 mô tả luật chung. Server lưu phiên bản và cấu hình theo từng vòng để phát lại đúng luật. `demo_*` là mã hiệu ứng nội bộ. Mock có thêm danh mục ID TikTok dùng để diễn tập offline.
+**Trạng thái** Bản mô phỏng dùng phiên bản luật 4 cho loạt mới. Các mục 1–5 mô tả luật chung. Server lưu phiên bản và cấu hình theo từng vòng để phát lại đúng luật. `demo_*` là mã hiệu ứng nội bộ. Mock có thêm danh mục ID TikTok dùng để diễn tập offline.
 
 ## 1. Trận đấu
 
@@ -63,13 +63,13 @@ ID không có trong bảng trả `unknown_gift`. Một quà hợp lệ có thể
 | Finger Heart | `5487` | 5 | Cung thủ ở Cầu đá |
 | Perfume | `5658` | 20 | Hồi HP căn cứ |
 | Hand Heart | `5660`, `5924` | 100 | Tập kích Trung lộ |
-| Galaxy | `11046` | 1.000 | V3 gọi Thiết Giáp Khổng Lồ ở Bến Sông |
-| Lion | `6369` | 29.999 | V3 gọi Tướng Khổng Lồ ở Trung Lộ |
+| Galaxy | `11046` | 1.000 | Từ v3 gọi Thiết Giáp Khổng Lồ ở Bến Sông |
+| Lion | `6369` | 29.999 | Từ v3 gọi Tướng Khổng Lồ ở Trung Lộ |
 
 ## 5. Thắng thua và ranh giới vòng
 
 - Trận kết thúc khi một căn cứ chạm 0 HP hoặc đến `max_ticks`. So sánh HP còn lại: đỏ nhiều hơn thắng đỏ, xanh nhiều hơn thắng xanh, bằng nhau hòa. HP căn cứ không xuống dưới 0.
-- Trong 5 giây màn kết quả, sự kiện mới trả `match_finished` và không tác động vòng kế tiếp. `event_id` đã nhận vẫn bị coi là đã dùng.
+- Trong màn kết quả, sự kiện mới trả `match_finished` và không tác động vòng kế tiếp. `event_id` đã nhận vẫn bị coi là đã dùng.
 - Khi server dùng PostgreSQL, sự kiện và action được commit trước khi đổi trạng thái RAM. Restart phát lại action cùng tick theo thứ tự lưu, bằng đúng bản luật của vòng đó. Tiến độ tự động được checkpoint mỗi 10 tick.
 
 ## 6. Điều quân và tranh cờ từ luật v2
@@ -80,7 +80,7 @@ ID không có trong bảng trả `unknown_gift`. Một quà hợp lệ có thể
 - Cờ và bình chọn dùng chung trần quân của phe. Cùng tick thì cấp viện binh cờ trước, rồi đến viện binh theo phiếu. Khi trận kết thúc, hủy lượt chưa chốt. Pause giữ số phiếu và tiến độ cờ, đồng thời từ chối phiếu mới.
 - [Đặc tả Phase 5A](PHASE_5A_REINFORCEMENT_VOTE.md) ghi thứ tự xử lý đầy đủ, công thức hòa phiếu và cách nghiệm thu.
 
-## 7. Lính khổng lồ trong luật v3
+## 7. Lính khổng lồ từ luật v3
 
 - Galaxy và Lion chỉ nhận ×1 mỗi sự kiện. Mỗi phe có một chỗ dành cho lính khổng lồ và đơn vị này tính vào trần quân chung. Lính bị hạ hoặc hết 400 tick sẽ nhường chỗ. Quà lớn khi pause bị từ chối.
 - Galaxy gọi Thiết Giáp 560 HP ở Bến Sông. Húc Phá Tuyến lấy đà 6 tick, đánh tối đa 2 địch trước mặt ở cùng tuyến, mỗi mục tiêu chịu 55 sát thương. Quân trúng đòn còn sống bị đẩy lùi 30 đơn vị. Hồi đòn 55 tick.
@@ -88,6 +88,14 @@ ID không có trong bảng trả `unknown_gift`. Một quà hợp lệ có thể
 - Vùng cảnh báo được khóa khi bắt đầu lấy đà. Rust xét lại quân trong vùng ở tick tung đòn. Cả hai kỹ năng tác động quân, còn đòn thường áp dụng luật tấn công căn cứ hiện có.
 - Vòng v1/v2 giữ ánh xạ Galaxy → thiết giáp thường, Lion → tướng thường. Hai alias `demo_tank` và `demo_hero` luôn dùng quân thường. Xem [đặc tả và nghiệm thu Phase 5B](PHASE_5B_GIANT_GIFT_UNITS.md) để biết thông số đầy đủ.
 
-## 8. Giới hạn hiện tại
+## 8. Loạt thắng 2/3 trong luật v4
+
+- Phe thắng hai trận trước thắng loạt. Trận hòa giữ tỷ số và đánh lại cùng lượt. Từng trận theo luật HP căn cứ hiện có.
+- Phe người xem và biệt danh mock giữ đến hết loạt. Quân, HP, cờ và số phiếu reset giữa các trận. Màn kết quả chờ 6 giây giữa các trận và 12 giây giữa các loạt. Pause giữ thời gian chờ còn lại.
+- Pha lật kèo cần là một trận thắng sau khi từng bị dẫn ít nhất 20% HP tối đa rồi vượt lên. Màn cuối loạt lấy pha có mức bị dẫn sâu nhất, kèm hai mốc HP. Trận hòa giữ riêng thống kê cá nhân.
+- Điều quân nổi bật tính phiếu cuối giúp xuất quân. Hỗ trợ nổi bật tính quà thật sự tạo tác động, tối đa ba điểm mỗi người mỗi trận. Tổng kết loạt cộng điểm của các trận phân thắng bại.
+- [Đặc tả Phase 5C](PHASE_5C_BEST_OF_THREE_RECAP.md) có quy tắc hòa điểm, hiển thị và ca kiểm thử.
+
+## 9. Giới hạn hiện tại
 
 Chưa có doanh thu/giá trị quà, phần thưởng, xếp hạng đóng góp, giới hạn tốc độ gửi sự kiện, cân bằng qua dữ liệu LIVE thực tế hoặc nhiều trận song song. Các chỉ số trên chỉ dùng thử luồng gameplay; mọi thay đổi luật phải tăng version và có đường nâng cấp dữ liệu phát lại trước khi triển khai.

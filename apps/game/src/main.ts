@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { io } from 'socket.io-client';
 import { BattleScene, type GiantKind, type Lane, type Snapshot, type Team } from './battle-scene';
 import giftCatalog from '../../../config/mock-tiktok-gifts.json';
+import { showSeries } from './series-recap';
 import './style.css';
 
 const serverUrl = import.meta.env.VITE_SERVER_URL || 'http://localhost:3000';
@@ -44,6 +45,7 @@ new Phaser.Game({
 });
 
 let latestRound = 0;
+let latestSeries: number | undefined;
 let latestTick = 0;
 let latestRevision = 0;
 let previousLiveSnapshot: Snapshot | undefined;
@@ -193,10 +195,17 @@ function showSnapshot(snapshot: Snapshot, fromSocket = false) {
   )) return;
   if (fromSocket) receivedSocketSnapshot = true;
   if (latestRound > 0 && match.round !== latestRound) {
-    mockTeams.clear();
-    markTeam(null);
-    $('message').textContent = 'Vòng mới. Chọn phe để tiếp tục.';
+    if (!snapshot.series || snapshot.series.id !== latestSeries) {
+      mockTeams.clear();
+      markTeam(null);
+      $('message').textContent = snapshot.series
+        ? 'Loạt mới. Chọn phe để tiếp tục.'
+        : 'Vòng mới. Chọn phe để tiếp tục.';
+    } else {
+      $('message').textContent = team ? 'Trận mới. Bạn tiếp tục cùng phe.' : 'Trận mới. Chọn phe để tham gia.';
+    }
   }
+  latestSeries = snapshot.series?.id;
 
   latestRound = match.round;
   latestTick = match.tick;
@@ -205,7 +214,10 @@ function showSnapshot(snapshot: Snapshot, fromSocket = false) {
   resetImpact(match.round);
   $('red-hp').textContent = String(match.red_base_hp);
   $('blue-hp').textContent = String(match.blue_base_hp);
-  $('round').textContent = String(match.round).padStart(2, '0');
+  $('round').textContent = snapshot.series
+    ? String(snapshot.series.slot) + '/3'
+    : String(match.round).padStart(2, '0');
+  showSeries(snapshot.series, snapshot.paused);
   const seconds = Math.max(0, Math.ceil((snapshot.rules.max_ticks - match.tick) / 10));
   $('timer').textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   $('timer').classList.toggle('closing', seconds <= 20);
@@ -216,12 +228,12 @@ function showSnapshot(snapshot: Snapshot, fromSocket = false) {
   }
 
   const result = $('result');
-  result.hidden = match.outcome === null;
+  result.hidden = !!snapshot.series || match.outcome === null;
   result.dataset.outcome = match.outcome ?? '';
   if (match.outcome) {
     result.textContent = match.outcome === 'draw' ? 'Hòa trận' : `${teamNames[match.outcome]} chiến thắng`;
   }
-  const hasGiantGifts = snapshot.rules.version === 3;
+  const hasGiantGifts = snapshot.rules.version === 3 || snapshot.rules.version === 4;
   if (giantGiftsActive !== hasGiantGifts) {
     giantGiftsActive = hasGiantGifts;
     $('stage').toggleAttribute('data-giant-lanes', hasGiantGifts);
@@ -246,10 +258,11 @@ socket.on('match.gift.v1', showGift);
 fetch(`${serverUrl}/api/matches/current`).then(response => response.json()).then(snapshot => showSnapshot(snapshot))
   .catch(() => { $('message').textContent = 'Chưa kết nối được máy chủ game.'; });
 
+const teamLockedMessage = () => latestSeries ? 'Phe đã khóa đến hết loạt.' : 'Phe đã khóa đến hết trận.';
+
 const reasons: Record<string, string> = {
   team_selected: 'Đã chọn phe. Bạn có thể điều quân hoặc gửi quà mẫu.',
   already_on_team: 'Bạn đã ở phe này.',
-  team_locked: 'Phe đã khóa đến hết trận.',
   team_required: 'Chọn Hỏa Quốc hoặc Thủy Quốc trước.',
   match_finished: 'Trận đã kết thúc. Vui lòng đợi vòng mới.',
   vote_recorded: 'Đã ghi phiếu điều quân.',
@@ -273,7 +286,7 @@ async function sendEvent(body: Record<string, unknown>): Promise<EventResponse |
     });
     const result = await response.json() as EventResponse;
     if (actor === mockActor.value && round === latestRound) {
-      $('message').textContent = reasons[result.reason] ?? (response.ok ? 'Sự kiện bị bỏ qua.' : `Gửi sự kiện thất bại (${response.status}).`);
+      $('message').textContent = result.reason === 'team_locked' ? teamLockedMessage() : reasons[result.reason] ?? (response.ok ? 'Sự kiện bị bỏ qua.' : `Gửi sự kiện thất bại (${response.status}).`);
     }
     return result;
   } catch {
@@ -288,7 +301,7 @@ for (const button of teamButtons) {
   button.addEventListener('click', async () => {
     const requested = button.dataset.team as Team;
     if (team && team !== requested) {
-      $('message').textContent = reasons.team_locked;
+      $('message').textContent = teamLockedMessage();
       return;
     }
     const round = latestRound;

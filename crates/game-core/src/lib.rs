@@ -88,7 +88,7 @@ pub struct Rules {
 impl Default for Rules {
     fn default() -> Self {
         Self {
-            version: 3,
+            version: 4,
             base_hp: 1000,
             max_ticks: 1800,
             wave_every_ticks: 80,
@@ -105,17 +105,17 @@ const fn legacy_rules_version() -> u16 {
 
 impl Rules {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !(1..=3).contains(&self.version) {
+        if !(1..=4).contains(&self.version) {
             return Err("unsupported_rules_version");
         }
         match (self.version, &self.phase_5a) {
             (1, None) => {}
-            (2 | 3, Some(config)) => config.validate()?,
+            (2..=4, Some(config)) => config.validate()?,
             _ => return Err("invalid_phase_5a_config"),
         }
         match (self.version, &self.phase_5b) {
             (1 | 2, None) => {}
-            (3, Some(config)) => config.validate()?,
+            (3 | 4, Some(config)) => config.validate()?,
             _ => return Err("invalid_phase_5b_config"),
         }
         if self.base_hp <= 0 {
@@ -189,10 +189,12 @@ impl GameState {
         self.outcome.is_some()
     }
 
-    pub fn apply(&mut self, rules: &Rules, commands: &[Command]) {
+    /// Reports whether any command changed HP or successfully spawned a unit.
+    pub fn apply(&mut self, rules: &Rules, commands: &[Command]) -> bool {
         if self.is_finished() {
-            return;
+            return false;
         }
+        let mut effective = false;
         for command in commands {
             match *command {
                 Command::Spawn {
@@ -202,24 +204,27 @@ impl GameState {
                     count,
                 } if kind.giant_lane().is_none() => {
                     for _ in 0..count.min(20) {
-                        self.spawn(team, lane, kind, rules);
+                        effective |= self.spawn(team, lane, kind, rules);
                     }
                 }
                 Command::SummonGiant { team, kind }
                     if rules.phase_5b.is_some() && self.check_giant_slot(team, rules).is_ok() =>
                 {
                     if let Some(lane) = kind.giant_lane() {
-                        self.spawn(team, lane, kind, rules);
+                        effective |= self.spawn(team, lane, kind, rules);
                     }
                 }
                 Command::HealBase { team, amount } if amount > 0 => {
                     let hp = self.base_hp_mut(team);
-                    *hp = hp.saturating_add(amount.min(300)).min(rules.base_hp);
+                    let healed = hp.saturating_add(amount.min(300)).min(rules.base_hp);
+                    effective |= healed > *hp;
+                    *hp = healed;
                 }
                 Command::Strike { team, lane, damage } if damage > 0 => {
                     let target = team.opponent();
                     for unit in &mut self.units {
-                        if unit.team == target && unit.lane == lane {
+                        if unit.team == target && unit.lane == lane && unit.hp > 0 {
+                            effective = true;
                             unit.hp = unit.hp.saturating_sub(damage.min(100));
                         }
                     }
@@ -229,6 +234,7 @@ impl GameState {
         }
         self.units.retain(|unit| unit.hp > 0);
         self.finish_if_needed(rules);
+        effective
     }
 
     pub fn step(&mut self, rules: &Rules) {
@@ -564,10 +570,44 @@ mod tests {
     }
 
     #[test]
+    fn gift_effect_requires_real_healing_damage_or_spawn() {
+        let rules = Rules {
+            max_units_per_team: 1,
+            ..Rules::default()
+        };
+        let mut state = GameState::new(1, &rules);
+        let heal = Command::HealBase {
+            team: Team::Red,
+            amount: 80,
+        };
+        let strike = Command::Strike {
+            team: Team::Blue,
+            lane: Lane::Middle,
+            damage: 20,
+        };
+        let spawn = Command::Spawn {
+            team: Team::Red,
+            lane: Lane::Middle,
+            kind: UnitKind::Soldier,
+            count: 1,
+        };
+
+        assert!(!state.apply(&rules, std::slice::from_ref(&heal)));
+        assert!(!state.apply(&rules, std::slice::from_ref(&strike)));
+        assert!(state.apply(&rules, std::slice::from_ref(&spawn)));
+        assert!(!state.apply(&rules, &[spawn]));
+        assert!(state.apply(&rules, &[strike]));
+
+        state.red_base_hp -= 1;
+        assert!(state.apply(&rules, &[heal]));
+        assert_eq!(state.red_base_hp, rules.base_hp);
+    }
+
+    #[test]
     fn rules_version_and_limits_are_validated() {
         let mut rules = Rules::default();
         assert!(rules.validate().is_ok());
-        rules.version = 4;
+        rules.version = 5;
         assert_eq!(rules.validate(), Err("unsupported_rules_version"));
         rules.version = 1;
         rules.phase_5a = None;

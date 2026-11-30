@@ -28,7 +28,7 @@ Một bình luận chọn phe được ghi thành hành động `SelectTeam`; qu
 - Server đọc `matches.paused` sau khi phát lại; trận đang tạm dừng vẫn tạm dừng sau restart.
 - Migration `0003_rules_version.sql` gắn `version=1` cho dữ liệu vòng cũ; server từ chối replay nếu gặp version luật chưa hỗ trợ.
 - Nếu có lệnh đã commit nhưng tiến độ tick chưa kịp ghi, server vẫn phát lại tới tick của lệnh đó. Phần diễn biến tự động sau checkpoint gần nhất có thể lùi tối đa khoảng 1 giây; không mất lệnh đã commit.
-- Nếu không có trận `active`, server tạo vòng mới với bản luật mặc định hoặc cấu hình dev đang dùng. Kết quả vòng cũ được giữ lại.
+- Khi không có trận `active`, server khôi phục tổng kết v4 mới nhất nếu trận đó đang đợi chuyển tiếp. Các trường hợp còn lại mở trận bằng luật mặc định hoặc cấu hình dev.
 - Chỉ chạy **một server** cho một database hiện tại. Chưa có khóa chủ sở hữu tiến trình hoặc cơ chế nhiều worker cùng trận.
 
 ### Phát lại điều quân và cờ Trung Lộ
@@ -41,6 +41,13 @@ Một bình luận chọn phe được ghi thành hành động `SelectTeam`; qu
 
 - Hành động quà `SummonGiant` lưu loại quân và phe trong JSON của `match_commands`. `rules_json.phase_5b` lưu các thông số cần tái tạo thời điểm hết hạn, lấy đà, hồi chiêu và kết quả đòn.
 - Phase 5B dùng schema hiện tại. Engine phát lại các đòn từ lệnh triệu hồi và tick trận. Lệnh đã lưu của vòng v1/v2 vẫn sinh quân thường theo loại quân trong nhật ký.
+
+### Loạt và tổng kết trong luật v4
+
+- Migration `0005_series_recaps.sql` tạo `game_series` và liên kết trận với ID loạt, lượt, lần đánh lại và trận trước. Khóa duy nhất theo lượt/lần và liên kết trận trước giới hạn một trận tiếp theo. Một lượt chỉ có một bản ghi phân thắng bại.
+- Chốt trận và ghi `recap_json` trong cùng thao tác nguyên tử. Tỷ số và danh hiệu loạt được dựng từ các tổng kết đã chốt, theo thứ tự trận. Khi chạy lại lệnh chốt đã commit, dùng bản tổng kết và đồng hồ đã lưu.
+- Khởi động lại đọc các lựa chọn phe đã ghi trong loạt trước khi phát lại trận hiện tại. Điểm hỗ trợ dựa vào kết quả áp dụng nhóm lệnh của từng sự kiện, điểm điều quân dựa vào phiếu cuối lúc gửi viện binh. Bản phát lại tính cùng một đường chạy với mock.
+- Khi đang hiện kết quả, `next_round_at_ms` giữ thời điểm mở trận tiếp theo hoặc `recap_remaining_ms` giữ khoảng thời gian đã pause. Pause/resume đổi hai trường cùng giao dịch nhật ký operator. Khi hết giờ chờ, tạo trận kế tiếp và liên kết trận trước trong một giao dịch.
 
 ## Kiểm tra local
 

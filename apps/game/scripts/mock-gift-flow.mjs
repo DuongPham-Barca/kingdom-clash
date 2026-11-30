@@ -362,7 +362,7 @@ async function runGiants(binary, dbPort) {
   const initialPacket = waitForSocket('match.snapshot.v1');
   socket.connect();
   const initial = await initialPacket;
-  assert.equal(initial.rules.version, 3);
+  assert.ok(initial.rules.phase_5b, 'Luật đang chạy cần hỗ trợ Phase 5B');
   assert.equal(initial.rules.phase_5b.lifetime_ticks, 400);
 
   for (let i = 0; i < 8; i++) {
@@ -453,13 +453,169 @@ async function runGiants(binary, dbPort) {
   console.log('OK: PostgreSQL phát lại quà Galaxy và Lion của vòng v1/v2 bằng các loại quân thường');
 }
 
+async function runSeries(binary, dbPort) {
+  const address = await startServer(binary, dbPort, '127.0.0.1:0');
+  baseUrl = `http://${address}`;
+  const current = () => request('/api/matches/current');
+  const control = (action, status = 204) =>
+    request(`/api/admin/${action}`, { admin: true, method: 'POST', status });
+  const choose = (event, viewer, team) =>
+    expectEvent(comment(event, viewer, team), 'accepted', 'team_selected');
+  const send = (event, viewer, count = 1, id = '5655') =>
+    expectEvent(gift(event, viewer, count, id), 'accepted', 'gift_applied');
+  const fixtureRules = () => updateFixture(
+    `UPDATE matches SET rules_json = rules_json || '{"max_ticks":320, "wave_every_ticks":0}'::jsonb,
+      paused = true WHERE status = 'active'`,
+  );
+
+  socket = io(baseUrl, {
+    transports: ['websocket'], autoConnect: false, timeout,
+    reconnectionDelay: 100, reconnectionDelayMax: 300, randomizationFactor: 0,
+  });
+  const ready = waitForSocket('match.snapshot.v1');
+  socket.connect();
+  assert.equal((await ready).rules.version, 4);
+
+  async function restart(prepare, filter = () => true) {
+    await Promise.all([waitForSocket('disconnect'), stopServer()]);
+    if (prepare) prepare();
+    const packet = waitForSocket('match.snapshot.v1', filter, 'khôi phục snapshot loạt');
+    await startServer(binary, dbPort, address);
+    return packet;
+  }
+
+  const jump = (tick, prepare) => restart(() => {
+    setCheckpoint(tick);
+    if (prepare) prepare();
+  });
+  async function finish(expected, at = 319) {
+    const ready = await jump(at);
+    const result = waitForSocket('match.snapshot.v1', pkt => !!pkt.series.recap, 'chốt điểm trận');
+    await control('resume');
+    const snapshot = await result;
+    assert.equal(snapshot.match_state.round, ready.match_state.round);
+    assert.equal(snapshot.series.recap.outcome, expected);
+    return snapshot;
+  }
+
+  function next(after) {
+    return restart(() => updateFixture(
+      `UPDATE matches SET paused = false, next_round_at_ms = 0, recap_remaining_ms = NULL
+        WHERE round_no = ${after.match_state.round} AND recap_json IS NOT NULL`,
+    ), snapshot => snapshot.match_state.round > after.match_state.round);
+  }
+
+  const opening = await restart(fixtureRules);
+  assert.deepEqual([opening.series.slot, opening.series.attempt, opening.series.red_wins, opening.series.blue_wins], [1, 1, 0, 0]);
+  await choose('join-red-secret', 'alpha-internal', 'đỏ');
+  await choose('join-red-second', 'beta-internal', 'đỏ');
+  await choose('join-blue', 'gamma-internal', 'xanh');
+  await send('blue-archers', 'gamma-internal', 10, '5487');
+  for (let i = 0; i < 4; i++) await send('red-support-' + i, 'alpha-internal', 1, 'demo_tank');
+  await send('heal-at-full', 'beta-internal', 1, '5658');
+  await expectEvent(gift('red-support-0', 'alpha-internal', 1, 'demo_tank'), 'ignored', 'duplicate_event');
+
+  const atVote = await jump(100);
+  assert.equal(atVote.match_state.tick, 100);
+  await control('resume');
+  await expectEvent(comment('vote-first', 'alpha-internal', 'cầu'), 'accepted', 'vote_recorded');
+  await expectEvent(comment('vote-switch', 'alpha-internal', 'sông'), 'accepted', 'vote_recorded');
+  await expectEvent(comment('vote-second', 'beta-internal', 'sông'), 'accepted', 'vote_recorded');
+  await control('pause');
+  await send('red-attack', 'alpha-internal', 20);
+
+  const beforeFinish = await jump(319, () => updateFixture(
+    "CREATE FUNCTION fail_test_recap() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+    "IF NEW.recap_json IS NOT NULL AND OLD.recap_json IS NULL THEN RAISE EXCEPTION 'intentional recap rollback'; END IF; RETURN NEW; END; $$; " +
+    "CREATE TRIGGER fail_test_recap BEFORE UPDATE ON matches FOR EACH ROW EXECUTE FUNCTION fail_test_recap()",
+  ));
+  const rejected = waitForSocket('match.snapshot.v1', pkt => pkt.paused && pkt.match_state.outcome === 'red', 'dừng khi rollback');
+  await control('resume');
+  assert.equal((await rejected).series.recap, null);
+  const rolledBack = await current();
+  assert.deepEqual([rolledBack.series.red_wins, rolledBack.series.blue_wins], [0, 0]);
+  await control('resume', 503);
+  updateFixture('DROP TRIGGER fail_test_recap ON matches; DROP FUNCTION fail_test_recap()');
+  const committed = waitForSocket('match.snapshot.v1', pkt => !!pkt.series.recap, 'khôi phục giao dịch chốt');
+  await control('resume');
+  const first = await committed;
+  assert.equal(first.match_state.round, beforeFinish.match_state.round);
+  assert.equal(first.series.recap.outcome, 'red');
+  assert.ok(first.series.recap.highlight.deficit >= 200);
+  assert.ok(first.series.recap.highlight.behind.tick < first.series.recap.highlight.ahead.tick);
+  assert.equal(first.series.recap.awards.tactician.name, 'Người xem 01');
+  assert.equal(first.series.recap.awards.tactician.points, 1);
+  assert.equal(first.series.recap.awards.supporter.name, 'Người xem 01');
+  assert.equal(first.series.recap.awards.supporter.points, 3);
+  assert.ok(!JSON.stringify(first).includes('alpha-internal'));
+
+  await control('pause');
+  const pausedRecap = await current();
+  const resumedRecap = await restart();
+  assert.deepEqual(resumedRecap, pausedRecap);
+  await expectEvent(gift('late-recap', 'alpha-internal', 1), 'ignored', 'match_finished');
+  console.log('OK: pha lật kèo, danh hiệu tính đúng và rollback/restart không cộng lại kết quả');
+
+  const second = await next(first);
+  assert.equal(second.series.id, opening.series.id);
+  assert.deepEqual([second.series.slot, second.series.attempt], [2, 1]);
+  await expectEvent(comment('switch-team-in-series', 'alpha-internal', 'xanh'), 'ignored', 'team_locked');
+  await expectEvent(comment('already-after-change', 'alpha-internal', 'đỏ'), 'ignored', 'already_on_team');
+  await jump(315);
+  await send('support-draw', 'gamma-internal');
+  const draw = await finish('draw');
+  assert.deepEqual([draw.series.red_wins, draw.series.blue_wins, draw.series.draws[1]], [1, 0, 1]);
+  assert.equal(draw.series.recap.awards.supporter.name, 'Người xem 03');
+  const drawAgain = await next(draw);
+  assert.deepEqual([drawAgain.series.slot, drawAgain.series.attempt], [2, 2]);
+  const secondDraw = await finish('draw');
+  assert.equal(secondDraw.series.draws[1], 2);
+  const secondReplay = await next(secondDraw);
+  assert.deepEqual([secondReplay.series.slot, secondReplay.series.attempt], [2, 3]);
+  await send('blue-retry-win', 'gamma-internal');
+  const blue = await finish('blue');
+  assert.deepEqual([blue.series.red_wins, blue.series.blue_wins, blue.series.winner], [1, 1, null]);
+
+  const third = await next(blue);
+  assert.equal(third.series.slot, 3);
+  await send('red-final-win', 'alpha-internal');
+  const close = await finish('red');
+  assert.deepEqual([close.series.red_wins, close.series.blue_wins, close.series.winner], [2, 1, 'red']);
+  assert.equal(close.series.games.length, 3);
+  assert.deepEqual(close.series.highlight, first.series.recap.highlight);
+  assert.equal(close.series.awards.supporter.points, 4);
+  console.log('OK: hòa hai lần, đánh lại đúng lượt, giữ phe và chốt 2–1');
+
+  const newSeries = await next(close);
+  assert.notEqual(newSeries.series.id, opening.series.id);
+  assert.deepEqual([newSeries.series.slot, newSeries.series.red_wins, newSeries.series.blue_wins], [1, 0, 0]);
+  await restart(fixtureRules);
+  await choose('choose-other-side-new-series', 'alpha-internal', 'xanh');
+  await send('sweep-first', 'alpha-internal');
+  const firstSweep = await finish('blue');
+  const secondSweep = await next(firstSweep);
+  assert.equal(secondSweep.series.slot, 2);
+  await send('sweep-second', 'alpha-internal');
+  const swept = await finish('blue');
+  assert.deepEqual([swept.series.red_wins, swept.series.blue_wins, swept.series.winner], [0, 2, 'blue']);
+  assert.equal(swept.series.games.length, 2);
+  assert.ok(swept.series.recap.remaining_seconds >= 11);
+  const successor = await waitForSocket('match.snapshot.v1',
+    packet => packet.match_state.round > swept.match_state.round, 'tự mở loạt sau đồng hồ tổng kết', 15_000);
+  assert.equal(successor.match_state.round, swept.match_state.round + 1);
+  assert.notEqual(successor.series.id, swept.series.id);
+  assert.equal(successor.series.slot, 1);
+  console.log('OK: chốt 2–0, mở đúng một loạt mới 0–0');
+}
+
 try {
   const dbPort = /^127\.0\.0\.1:(\d+)$/.exec(compose('port', 'db', '5432').trim())?.[1];
   assert.ok(dbPort, 'Cần dịch vụ db local. Chạy docker compose up -d --wait db.');
   const binary = buildServer();
   compose('exec', '-T', 'db', 'createdb', '-U', 'kingdom', database);
   databaseCreated = true;
-  if (process.argv.includes('--giants')) await runGiants(binary, dbPort);
+  if (process.argv.includes('--series')) await runSeries(binary, dbPort);
+  else if (process.argv.includes('--giants')) await runGiants(binary, dbPort);
   else if (process.argv.includes('--reinforcements')) await runReinforcements(binary, dbPort);
   else await runScenario(binary, dbPort);
 } finally {
@@ -468,7 +624,9 @@ try {
   if (databaseCreated) compose('exec', '-T', 'db', 'dropdb', '-U', 'kingdom', database);
 }
 
-if (process.argv.includes('--giants')) {
+if (process.argv.includes('--series')) {
+  console.log('PASS: Phase 5C — thắng 2/3 và tổng kết loạt');
+} else if (process.argv.includes('--giants')) {
   console.log('PASS: Phase 5B — quà lớn triệu hồi lính khổng lồ và tung đòn riêng');
 } else if (process.argv.includes('--reinforcements')) {
   console.log('PASS: Phase 5A — bỏ phiếu điều quân và tranh cờ Trung Lộ');

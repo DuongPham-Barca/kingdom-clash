@@ -6,7 +6,10 @@ use game_core::{GameState, Outcome, Rules, Team};
 use serde::Serialize;
 use sqlx::{PgPool, Row, postgres::PgPoolOptions};
 
-use crate::Action;
+use crate::{
+    Action, Runtime,
+    series::{BreakTimer, RoundRecap, RoundTracker, SeriesKey},
+};
 
 #[derive(Clone)]
 pub struct Database {
@@ -63,60 +66,174 @@ impl Database {
         sqlx::query("SELECT 1").execute(&self.pool).await.is_ok()
     }
 
-    pub async fn load_or_create(
-        &self,
-        default_rules: &Rules,
-    ) -> Result<(i64, Rules, GameState, HashMap<String, Team>, bool)> {
-        let active = sqlx::query("SELECT id, round_no, tick_no, rules_json, paused FROM matches WHERE status = 'active' ORDER BY id DESC LIMIT 1")
-            .fetch_optional(&self.pool).await?;
-        let Some(row) = active else {
-            let (id, round) = self.create_next_match(default_rules).await?;
-            return Ok((
-                id,
-                default_rules.clone(),
-                GameState::new(round, default_rules),
-                HashMap::new(),
-                false,
-            ));
+    pub async fn load_or_create(&self, default_rules: Rules) -> Result<Runtime> {
+        let mut runtime = Runtime::new(default_rules.clone());
+        runtime.database = Some(self.clone());
+        let current = sqlx::query(
+            "SELECT id, round_no, tick_no, rules_json, paused, series_id, series_slot, series_attempt,
+                    recap_json, next_round_at_ms, recap_remaining_ms
+             FROM matches
+             WHERE status = 'active'
+                OR (recap_json IS NOT NULL AND id = (SELECT MAX(id) FROM matches))
+             ORDER BY (status = 'active') DESC, id DESC LIMIT 1",
+        ).fetch_optional(&self.pool).await?;
+        let Some(row) = current else {
+            let (id, round, series) = self.create_round(&default_rules, None, None).await?;
+            runtime.install_round(Some(id), round, default_rules, series);
+            return Ok(runtime);
         };
         let id: i64 = row.get("id");
         let round = u64::try_from(row.get::<i64, _>("round_no"))?;
         let saved_tick = u64::try_from(row.get::<i64, _>("tick_no"))?;
-        let paused: bool = row.get("paused");
         let rules: Rules = serde_json::from_value(row.get("rules_json"))?;
         rules.validate().map_err(anyhow::Error::msg)?;
-        let mut state = GameState::new(round, &rules);
-        let mut teams = HashMap::new();
-        let rows = sqlx::query("SELECT tick_no, payload_json FROM match_commands WHERE match_id = $1 ORDER BY tick_no, id")
-            .bind(id).fetch_all(&self.pool).await?;
+        let series = read_series_key(&row);
+        anyhow::ensure!(
+            (rules.version == 4) == series.is_some(),
+            "missing or unexpected series for match {id}"
+        );
+        runtime.install_round(Some(id), round, rules, series);
+        runtime.paused = row.get("paused");
+
+        if let Some(key) = series {
+            let joins = sqlx::query(
+                "SELECT c.payload_json FROM match_commands c JOIN matches m ON m.id = c.match_id
+                 WHERE m.series_id = $1 AND m.round_no < $2 AND c.payload_json->>'type' = 'select_team'
+                 ORDER BY c.id",
+            ).bind(key.id).bind(i64::try_from(round)?).fetch_all(&self.pool).await?;
+            for join in joins {
+                if let Action::SelectTeam { user_id, team } =
+                    serde_json::from_value(join.get("payload_json"))?
+                {
+                    runtime.tracker.register(&user_id);
+                    runtime.teams.insert(user_id, team);
+                }
+            }
+            let series = runtime.series.as_mut().context("series state missing")?;
+            let rounds = sqlx::query(
+                "SELECT series_slot, recap_json FROM matches
+                 WHERE series_id = $1 AND round_no < $2 AND recap_json IS NOT NULL ORDER BY round_no",
+            ).bind(key.id).bind(i64::try_from(round)?).fetch_all(&self.pool).await?;
+            for prior in rounds {
+                let recap = serde_json::from_value(prior.get("recap_json"))?;
+                series.record(prior.get("series_slot"), &recap);
+            }
+        }
+
+        let rows = sqlx::query(
+            "SELECT c.tick_no, e.actor_key, jsonb_agg(c.payload_json ORDER BY c.action_no) AS actions
+             FROM match_commands c JOIN ingested_events e ON e.id = c.source_event_id
+             WHERE c.match_id = $1 GROUP BY c.tick_no, e.id ORDER BY c.tick_no, MIN(c.id)",
+        ).bind(id).fetch_all(&self.pool).await?;
         for row in rows {
             let command_tick = u64::try_from(row.get::<i64, _>("tick_no"))?;
-            while state.tick < command_tick {
-                if state.is_finished() {
+            while runtime.match_state.tick < command_tick {
+                if runtime.match_state.is_finished() {
                     bail!("command after finished match");
                 }
-                state.step(&rules);
+                runtime.step_match();
             }
-            let action: Action = serde_json::from_value(row.get("payload_json"))?;
-            apply_action(&mut state, &mut teams, &rules, action)?;
+            let actions = serde_json::from_value(row.get("actions"))?;
+            let actor: String = row.get("actor_key");
+            runtime.apply_actions(&actor, actions)?;
         }
-        while state.tick < saved_tick {
-            if state.is_finished() {
+        while runtime.match_state.tick < saved_tick {
+            if runtime.match_state.is_finished() {
                 bail!("saved tick after finished match");
             }
-            state.step(&rules);
+            runtime.step_match();
         }
-        // Accepted commands committed just before a crash may be ahead of saved_tick.
-        self.update_progress(id, &state).await?;
-        Ok((id, rules, state, teams, paused))
+
+        if let Some(recap) = row.get::<Option<serde_json::Value>, _>("recap_json") {
+            let recap: RoundRecap = serde_json::from_value(recap)?;
+            anyhow::ensure!(
+                runtime.match_state.outcome == Some(recap.outcome),
+                "result changed on replay for match {id}"
+            );
+            let timer = read_break_timer(&row)?;
+            let series = runtime.series.as_mut().context("recap without series")?;
+            series.record(series.key.slot, &recap);
+            series.current = Some((recap, timer));
+        } else if runtime.series.is_some() && runtime.match_state.is_finished() {
+            runtime.finish_series_round().await?;
+        } else {
+            // A committed event may be ahead of the last tick checkpoint.
+            self.update_progress(id, &runtime.match_state).await?;
+        }
+        Ok(runtime)
     }
 
-    pub async fn create_next_match(&self, rules: &Rules) -> Result<(i64, u64)> {
+    pub async fn create_round(
+        &self,
+        rules: &Rules,
+        key: Option<SeriesKey>,
+        previous: Option<i64>,
+    ) -> Result<(i64, u64, Option<SeriesKey>)> {
         rules.validate().map_err(anyhow::Error::msg)?;
-        let row = sqlx::query("INSERT INTO matches (round_no, status, rules_json) VALUES ((SELECT COALESCE(MAX(round_no), 0) + 1 FROM matches), 'active', $1) RETURNING id, round_no")
-            .bind(serde_json::to_value(rules)?)
-            .fetch_one(&self.pool).await?;
-        Ok((row.get("id"), u64::try_from(row.get::<i64, _>("round_no"))?))
+        let mut tx = self.pool.begin().await?;
+        if let Some(previous) = previous {
+            sqlx::query("SELECT id FROM matches WHERE id = $1 FOR UPDATE")
+                .bind(previous)
+                .fetch_one(&mut *tx)
+                .await?;
+            let successor = sqlx::query(
+                "SELECT id, round_no, series_id, series_slot, series_attempt FROM matches WHERE previous_match_id = $1",
+            ).bind(previous).fetch_optional(&mut *tx).await?;
+            if let Some(successor) = successor {
+                tx.commit().await?;
+                return round_identity(&successor);
+            }
+        }
+        let key = if rules.version == 4 && key.is_none() {
+            let id = sqlx::query_scalar("INSERT INTO game_series DEFAULT VALUES RETURNING id")
+                .fetch_one(&mut *tx)
+                .await?;
+            Some(SeriesKey::first(id))
+        } else {
+            key
+        };
+        let row = sqlx::query(
+            "INSERT INTO matches (round_no, status, rules_json, series_id, series_slot, series_attempt, previous_match_id)
+             VALUES ((SELECT COALESCE(MAX(round_no), 0) + 1 FROM matches), 'active', $1, $2, $3, $4, $5)
+             RETURNING id, round_no, series_id, series_slot, series_attempt",
+        ).bind(serde_json::to_value(rules)?)
+         .bind(key.map(|key| key.id)).bind(key.map(|key| key.slot)).bind(key.map(|key| key.attempt))
+         .bind(previous).fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        round_identity(&row)
+    }
+
+    pub async fn finish_series_round(
+        &self,
+        id: i64,
+        state: &GameState,
+        recap: &RoundRecap,
+        timer: BreakTimer,
+    ) -> Result<BreakTimer> {
+        let winner = match recap.outcome {
+            Outcome::Red => "red",
+            Outcome::Blue => "blue",
+            Outcome::Draw => "draw",
+        };
+        let (deadline, remaining) = timer.columns();
+        let updated = sqlx::query(
+            "UPDATE matches SET status = 'finished', tick_no = $2, red_base_hp = $3, blue_base_hp = $4, winner = $5,
+                    ended_at = now(), recap_json = $6, next_round_at_ms = $7, recap_remaining_ms = $8
+             WHERE id = $1 AND status = 'active' AND series_id IS NOT NULL
+             RETURNING next_round_at_ms, recap_remaining_ms",
+        ).bind(id).bind(i64::try_from(state.tick)?).bind(state.red_base_hp).bind(state.blue_base_hp)
+         .bind(winner).bind(serde_json::to_value(recap)?).bind(deadline).bind(remaining)
+         .fetch_optional(&self.pool).await?;
+        if let Some(row) = updated {
+            return read_break_timer(&row);
+        }
+        // If the commit result was lost, keep the original countdown and immutable result.
+        let row = sqlx::query(
+            "SELECT recap_json, next_round_at_ms, recap_remaining_ms FROM matches WHERE id = $1 AND recap_json IS NOT NULL",
+        ).bind(id).fetch_one(&self.pool).await?;
+        let stored: RoundRecap = serde_json::from_value(row.get("recap_json"))?;
+        anyhow::ensure!(&stored == recap, "recap changed on retry for match {id}");
+        read_break_timer(&row)
     }
 
     /// Transaction commits the event and all resulting actions before RAM changes.
@@ -166,11 +283,20 @@ impl Database {
         Ok(())
     }
 
-    pub async fn set_paused(&self, match_id: i64, tick: u64, paused: bool) -> Result<()> {
+    pub async fn set_paused(
+        &self,
+        match_id: i64,
+        tick: u64,
+        paused: bool,
+        timer: Option<BreakTimer>,
+    ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("UPDATE matches SET paused = $2 WHERE id = $1")
+        let (deadline, remaining) = timer.map(BreakTimer::columns).unwrap_or_default();
+        sqlx::query("UPDATE matches SET paused = $2, next_round_at_ms = $3, recap_remaining_ms = $4 WHERE id = $1")
             .bind(match_id)
             .bind(paused)
+            .bind(deadline)
+            .bind(remaining)
             .execute(&mut *tx)
             .await?;
         sqlx::query("INSERT INTO operator_actions (match_id, action, tick_no) VALUES ($1, $2, $3)")
@@ -208,23 +334,64 @@ impl Database {
     }
 }
 
-pub fn apply_action(
+fn read_series_key(row: &sqlx::postgres::PgRow) -> Option<SeriesKey> {
+    row.get::<Option<i64>, _>("series_id").map(|id| SeriesKey {
+        id,
+        slot: row.get("series_slot"),
+        attempt: row.get("series_attempt"),
+    })
+}
+
+fn read_break_timer(row: &sqlx::postgres::PgRow) -> Result<BreakTimer> {
+    match (row.get("next_round_at_ms"), row.get("recap_remaining_ms")) {
+        (Some(deadline), None) => Ok(BreakTimer::Deadline(deadline)),
+        (None, Some(remaining)) => Ok(BreakTimer::Paused(remaining)),
+        _ => bail!("invalid recap countdown"),
+    }
+}
+
+fn round_identity(row: &sqlx::postgres::PgRow) -> Result<(i64, u64, Option<SeriesKey>)> {
+    Ok((
+        row.get("id"),
+        u64::try_from(row.get::<i64, _>("round_no"))?,
+        read_series_key(row),
+    ))
+}
+
+pub fn apply_actions(
     state: &mut GameState,
     teams: &mut HashMap<String, Team>,
+    tracker: &mut RoundTracker,
     rules: &Rules,
-    action: Action,
+    actor: &str,
+    actions: Vec<Action>,
 ) -> Result<()> {
-    match action {
-        Action::SelectTeam { user_id, team } => {
-            teams.insert(user_id, team);
+    let mut effective = false;
+    let before_hp = (state.red_base_hp, state.blue_base_hp);
+    for action in actions {
+        match action {
+            Action::SelectTeam { user_id, team } => {
+                if rules.version == 4 {
+                    tracker.register(&user_id);
+                }
+                teams.insert(user_id, team);
+            }
+            Action::VoteLane { user_id, lane } => {
+                let team = *teams.get(&user_id).context("stored vote has no team")?;
+                state
+                    .record_vote(user_id, team, lane)
+                    .map_err(|error| anyhow::anyhow!("invalid stored vote: {error:?}"))?;
+            }
+            Action::Game(command) => effective |= state.apply(rules, &[command]),
         }
-        Action::VoteLane { user_id, lane } => {
-            let team = *teams.get(&user_id).context("stored vote has no team")?;
-            state
-                .record_vote(user_id, team, lane)
-                .map_err(|error| anyhow::anyhow!("invalid stored vote: {error:?}"))?;
+    }
+    if rules.version == 4 {
+        if effective && let Some(&team) = teams.get(actor) {
+            tracker.support(actor, team);
         }
-        Action::Game(command) => state.apply(rules, &[command]),
+        if before_hp != (state.red_base_hp, state.blue_base_hp) {
+            tracker.observe(state);
+        }
     }
     Ok(())
 }

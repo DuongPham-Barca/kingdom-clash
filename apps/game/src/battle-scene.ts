@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import type { SeriesSnapshot } from './series-recap';
 import cannonUrl from './assets/rampart-cannon.webp?url';
 import soldierSwingUrl from './assets/soldier-swing.webp?url';
 import troopsUrl from './assets/troops.webp?url';
@@ -32,6 +33,7 @@ export type Reinforcements = {
 export type Snapshot = {
   version: number;
   paused: boolean;
+  series?: SeriesSnapshot;
   rules: { version: number; max_ticks: number; base_hp: number; phase_5a?: { flag_hold_ticks: number } };
   match_state: {
     tick: number; round: number; red_base_hp: number; blue_base_hp: number;

@@ -21,7 +21,11 @@
               <div class="hp-value"><strong id="red-hp">—</strong> HP</div>
               <div class="hp-track"><span id="red-bar"></span></div>
             </div>
-            <div class="center"><small>TRẬN <span id="round">—</span></small><strong id="timer">--:--</strong></div>
+            <div class="center">
+              <small>TRẬN <span id="round">—</span><span id="series-score" class="series-hud-score" hidden></span></small>
+              <strong id="timer">--:--</strong>
+              <span id="series-retry" class="series-retry" hidden>Đánh lại</span>
+            </div>
             <div class="side blue">
               <div class="side-name">Thủy Quốc <span class="crest" aria-hidden="true">✧</span></div>
               <div class="hp-value"><strong id="blue-hp">—</strong> HP</div>
@@ -47,6 +51,27 @@
           <progress id="flag-progress" aria-label="Tiến độ chiếm cờ" hidden></progress>
         </div>
         <div class="result" id="result" role="status" hidden></div>
+        <section id="series-recap" class="series-recap" aria-labelledby="series-title" hidden>
+          <p id="series-recap-label" class="recap-label"></p>
+          <h2 id="series-title" aria-live="polite"></h2>
+          <div id="recap-score" class="recap-score" aria-label="Tỷ số loạt">
+            <div class="red"><span>Hỏa Quốc</span><strong id="recap-red-wins"></strong></div>
+            <span class="recap-score-separator" aria-hidden="true">–</span>
+            <div class="blue"><span>Thủy Quốc</span><strong id="recap-blue-wins"></strong></div>
+          </div>
+          <ul id="recap-games" class="recap-games" aria-label="Kết quả từng trận" hidden></ul>
+          <section id="recap-highlight" class="recap-highlight" hidden>
+            <h3 id="recap-highlight-title"></h3>
+            <p id="recap-highlight-subtitle"></p>
+            <div id="recap-moments" class="recap-moments">
+              <div><time id="recap-behind-time"></time><strong id="recap-behind-hp"></strong><span>Bị dẫn</span></div>
+              <span aria-hidden="true">→</span>
+              <div><time id="recap-ahead-time"></time><strong id="recap-ahead-hp"></strong><span>Vượt lên</span></div>
+            </div>
+          </section>
+          <ul id="recap-awards" class="recap-awards" aria-label="Người đóng góp nổi bật" hidden></ul>
+          <p id="recap-countdown" class="recap-countdown"></p>
+        </section>
         <footer class="hud-bottom">
           <section class="impact" aria-label="Tác động quà tặng">
             <h2><span aria-hidden="true">◆</span> TÁC ĐỘNG QUÀ TẶNG</h2>

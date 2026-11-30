@@ -111,6 +111,11 @@ pub enum VoteError {
 }
 
 impl GameState {
+    pub fn closing_ballots(&self) -> Option<&HashMap<String, Lane>> {
+        let phase = self.reinforcements.as_ref()?;
+        (phase.vote.as_ref()?.close_tick == self.tick.saturating_add(1)).then_some(&phase.ballots)
+    }
+
     pub fn check_vote(&self, user_id: &str, lane: Lane) -> Result<(), VoteError> {
         let phase = self.reinforcements.as_ref().ok_or(VoteError::Closed)?;
         if self.is_finished() || phase.vote.is_none() {

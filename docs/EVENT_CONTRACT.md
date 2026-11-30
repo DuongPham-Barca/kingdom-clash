@@ -41,7 +41,7 @@ Reason code gameplay hiện có: `team_selected`, `already_on_team`, `team_locke
 
 Luật trận từ v2 nhận lệnh tuyến qua `kind=comment` với nội dung `cầu/cau`, `giữa/giua` hoặc `sông/song`. `vote_recorded` là phiếu mới hoặc phiếu đã đổi tuyến. `vote_closed`, `vote_unchanged`, `vote_paused` và `team_required` là các phản hồi bỏ qua. `duplicate_event` có ưu tiên như với các sự kiện hiện có.
 
-Trong luật v3, Galaxy và Lion là quà mock triệu hồi lính khổng lồ với `count=1`. Hai quà này trả thêm các lý do bỏ qua `giant_paused`, `giant_team_cap` hoặc `unit_cap_reached`, tùy trạng thái trận. Quà lớn được chấp nhận với `gift_applied` khi đã tạo một quân. Cú pháp đầu vào và khóa chống trùng giữ nguyên.
+Từ luật v3, Galaxy và Lion là quà mock triệu hồi lính khổng lồ với `count=1`. Hai quà này trả thêm các lý do bỏ qua `giant_paused`, `giant_team_cap` hoặc `unit_cap_reached`, tùy trạng thái trận. Quà lớn được chấp nhận với `gift_applied` khi đã tạo một quân. Cú pháp đầu vào và khóa chống trùng giữ nguyên.
 
 ## 3. Chống trùng, thứ tự và ranh giới trận
 
@@ -79,9 +79,13 @@ Vòng từ luật v2 có thêm `rules.phase_5a` và `match_state.reinforcements`
 - `flag.status` có giá trị `waiting`, `empty`, `contested`, `holding` hoặc `captured`. `holding` gửi thêm `team` và `ticks`. `captured` gửi thêm `team`, `tick` và `spawned`.
 - `revision` tăng theo mỗi lần ghi hoặc đổi phiếu hợp lệ trong vòng. Client dùng `(round, tick, revision)` để loại snapshot biểu quyết cũ, rồi dùng snapshot đầu tiên của phiên Socket.IO mới làm mốc khi kết nối lại. Snapshot công khai chỉ có tổng phiếu.
 
-Trong luật v3, `rules.phase_5b` lưu thông số lính khổng lồ. Hai loại quân mới là `giant_guard` và `giant_warlord`. Các quân này có trường `giant` chứa `max_hp`, `expires_tick`, `sequence` và `windup`. `windup` có thể là `null` hoặc chứa `starts_tick`, `impact_tick` và `area` gồm `origin_x`, `min_x`, `max_x`. Tọa độ hai mép công bố theo logic và renderer giới hạn vùng hiển thị vào biên sân.
+Từ luật v3, `rules.phase_5b` lưu thông số lính khổng lồ. Hai loại quân mới là `giant_guard` và `giant_warlord`. Các quân này có trường `giant` chứa `max_hp`, `expires_tick`, `sequence` và `windup`. `windup` có thể là `null` hoặc chứa `starts_tick`, `impact_tick` và `area` gồm `origin_x`, `min_x`, `max_x`. Tọa độ hai mép công bố theo logic và renderer giới hạn vùng hiển thị vào biên sân.
 
 `match_state.giant_impacts` có thể xuất hiện khi có tín hiệu tung đòn trong 10 tick gần nhất. Mỗi phần tử có `unit_id`, `sequence`, `tick`, `kind`, `lane`, `team`, `area` và `hit_count`. Dùng bộ `(round, unit_id, sequence)` để phát hiệu ứng một lần. Snapshot đầu từ phiên Socket.IO mới khôi phục trạng thái báo đòn và đánh dấu tín hiệu cũ đã thấy.
+
+Vòng luật v4 có thêm `series` ở cấp snapshot. Trường này có các giá trị `id` của loạt, `slot` từ 1 đến 3, `attempt` từ 1, `red_wins`, `blue_wins` và `winner` khi đã chốt loạt. `games` liệt kê những lượt phân thắng bại theo thứ tự. `draws` có ba bộ đếm số lần hòa theo lượt.
+
+`series.recap` chỉ có trong màn kết quả, gồm `outcome`, `remaining_seconds`, `highlight` và `awards` của trận. `series.highlight` và `series.awards` là thống kê cả loạt sau khi có đội thắng. Điểm nổi bật chứa mốc thua sâu nhất và mốc vượt lên, mỗi mốc có tick và HP hai bên. Danh hiệu chứa biệt danh mock, phe và điểm. ID người xem nội bộ chỉ dùng phía server. Vòng v1–v3 không có trường `series`.
 
 ## 5. Thông báo quà mẫu tới màn phát
 

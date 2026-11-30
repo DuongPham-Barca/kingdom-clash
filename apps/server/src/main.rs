@@ -15,7 +15,9 @@ use tokio::sync::Mutex;
 use tower_http::cors::CorsLayer;
 
 mod persistence;
-use persistence::{Database, History, apply_action};
+mod series;
+use persistence::{Database, History, apply_actions};
+use series::{BreakTimer, RoundTracker, Series, SeriesKey, SeriesView};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
@@ -37,6 +39,8 @@ struct Runtime {
     rules: Rules,
     next_rules: Rules,
     teams: HashMap<String, Team>,
+    tracker: RoundTracker,
+    series: Option<Series>,
     deduper: MemoryDeduper,
     paused: bool,
     finished_ticks: u32,
@@ -49,8 +53,10 @@ impl Runtime {
         Self {
             match_state: GameState::new(1, &rules),
             next_rules: rules.clone(),
+            series: (rules.version == 4).then(|| Series::new(SeriesKey::first(1))),
             rules,
             teams: HashMap::new(),
+            tracker: RoundTracker::default(),
             deduper: MemoryDeduper::default(),
             paused: false,
             finished_ticks: 0,
@@ -59,23 +65,67 @@ impl Runtime {
         }
     }
 
-    fn with_database(
-        database: Database,
-        match_id: i64,
+    fn install_round(
+        &mut self,
+        match_id: Option<i64>,
+        round: u64,
         rules: Rules,
-        match_state: GameState,
-        teams: HashMap<String, Team>,
-        paused: bool,
-        next_rules: Rules,
-    ) -> Self {
-        let mut runtime = Self::new(next_rules);
-        runtime.database = Some(database);
-        runtime.match_id = Some(match_id);
-        runtime.rules = rules;
-        runtime.match_state = match_state;
-        runtime.teams = teams;
-        runtime.paused = paused;
-        runtime
+        key: Option<SeriesKey>,
+    ) {
+        if let Some((series, key)) = self.series.as_mut().zip(key)
+            && series.key.id == key.id
+        {
+            self.tracker.reset_round();
+            series.key = key;
+            series.current = None;
+        } else {
+            self.teams.clear();
+            self.tracker = RoundTracker::default();
+            self.series = key.map(Series::new);
+        }
+        self.match_state = GameState::new(round, &rules);
+        self.rules = rules;
+        self.match_id = match_id;
+        self.finished_ticks = 0;
+        self.paused = false;
+    }
+
+    fn step_match(&mut self) {
+        self.tracker
+            .step(&mut self.match_state, &self.teams, &self.rules);
+    }
+
+    fn apply_actions(&mut self, actor: &str, actions: Vec<Action>) -> anyhow::Result<()> {
+        apply_actions(
+            &mut self.match_state,
+            &mut self.teams,
+            &mut self.tracker,
+            &self.rules,
+            actor,
+            actions,
+        )
+    }
+
+    async fn finish_series_round(&mut self) -> anyhow::Result<()> {
+        let (Some(series), Some(outcome)) = (&mut self.series, self.match_state.outcome) else {
+            return Ok(());
+        };
+        if series.current.is_some() {
+            return Ok(());
+        }
+        let recap = self.tracker.recap(series.key.slot, outcome, &self.rules);
+        let mut timer = BreakTimer::new(series.would_finish(outcome));
+        if self.paused {
+            timer = timer.set_paused(true);
+        }
+        if let (Some(db), Some(id)) = (&self.database, self.match_id) {
+            timer = db
+                .finish_series_round(id, &self.match_state, &recap, timer)
+                .await?;
+        }
+        series.record(series.key.slot, &recap);
+        series.current = Some((recap, timer));
+        Ok(())
     }
 
     async fn advance(&mut self) -> anyhow::Result<()> {
@@ -83,29 +133,63 @@ impl Runtime {
             return Ok(());
         }
         if self.match_state.is_finished() {
-            self.finished_ticks += 1;
-            if self.finished_ticks >= 50 {
-                let (match_id, next_round) = if let Some(db) = &self.database {
-                    let (id, round) = db.create_next_match(&self.next_rules).await?;
-                    (Some(id), round)
-                } else {
-                    (None, self.match_state.round + 1)
-                };
-                self.rules = self.next_rules.clone();
-                self.match_state = GameState::new(next_round, &self.rules);
-                self.match_id = match_id;
-                self.teams.clear();
-                self.finished_ticks = 0;
-            }
-        } else {
-            self.match_state.step(&self.rules);
-            if let (Some(db), Some(id)) = (&self.database, self.match_id)
-                && (self.match_state.tick.is_multiple_of(10) || self.match_state.is_finished())
-            {
-                db.update_progress(id, &self.match_state).await?;
-            }
+            self.finish_series_round().await?;
+            let continuing = if let Some(series) = &self.series {
+                let (recap, timer) = series
+                    .current
+                    .as_ref()
+                    .expect("finished series round has a recap");
+                if timer.remaining_ms() > 0 {
+                    return Ok(());
+                }
+                series
+                    .champion()
+                    .is_none()
+                    .then(|| series.key.after(recap.outcome))
+            } else {
+                self.finished_ticks += 1;
+                if self.finished_ticks < 50 {
+                    return Ok(());
+                }
+                None
+            };
+            let rules = if continuing.is_some() {
+                self.rules.clone()
+            } else {
+                self.next_rules.clone()
+            };
+            let (match_id, round, key) = if let Some(db) = &self.database {
+                let (id, round, key) = db.create_round(&rules, continuing, self.match_id).await?;
+                (Some(id), round, key)
+            } else {
+                let next_series_id = self.series.as_ref().map_or(1, |series| series.key.id + 1);
+                let key = continuing
+                    .or_else(|| (rules.version == 4).then(|| SeriesKey::first(next_series_id)));
+                (None, self.match_state.round + 1, key)
+            };
+            self.install_round(match_id, round, rules, key);
+            return Ok(());
+        }
+
+        self.step_match();
+        if self.series.is_some() && self.match_state.is_finished() {
+            self.finish_series_round().await?;
+        } else if let (Some(db), Some(id)) = (&self.database, self.match_id)
+            && (self.match_state.tick.is_multiple_of(10) || self.match_state.is_finished())
+        {
+            db.update_progress(id, &self.match_state).await?;
         }
         Ok(())
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            version: 1,
+            paused: self.paused,
+            rules: self.rules.clone(),
+            match_state: self.match_state.clone(),
+            series: self.series.as_ref().map(Series::view),
+        }
     }
 
     fn plan_event(&self, input: &EventInput) -> (EventResponse, Vec<Action>) {
@@ -230,9 +314,7 @@ impl Runtime {
         } else if !self.deduper.accept("mock", &input.event_id) {
             return Ok(EventResponse::ignored("duplicate_event"));
         }
-        for action in actions {
-            apply_action(&mut self.match_state, &mut self.teams, &self.rules, action)?;
-        }
+        self.apply_actions(&input.user_id, actions)?;
         Ok(response)
     }
 }
@@ -267,6 +349,8 @@ struct Snapshot {
     paused: bool,
     rules: Rules,
     match_state: GameState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    series: Option<SeriesView>,
 }
 
 #[derive(Serialize)]
@@ -282,12 +366,7 @@ struct GiftNotice {
 
 async fn current(State(state): State<AppState>) -> Json<Snapshot> {
     let runtime = state.runtime.lock().await;
-    Json(Snapshot {
-        version: 1,
-        paused: runtime.paused,
-        rules: runtime.rules.clone(),
-        match_state: runtime.match_state.clone(),
-    })
+    Json(runtime.snapshot())
 }
 
 async fn dev_event(
@@ -382,12 +461,7 @@ async fn overview(
     }
     let runtime = state.runtime.lock().await;
     Ok(Json(Overview {
-        snapshot: Snapshot {
-            version: 1,
-            paused: runtime.paused,
-            rules: runtime.rules.clone(),
-            match_state: runtime.match_state.clone(),
-        },
+        snapshot: runtime.snapshot(),
         source: SourceStatus {
             kind: "mock",
             status: "simulator",
@@ -425,13 +499,32 @@ async fn set_paused(state: AppState, headers: HeaderMap, paused: bool) -> Status
     if runtime.paused == paused {
         return StatusCode::NO_CONTENT;
     }
+    if let Err(error) = runtime.finish_series_round().await {
+        eprintln!("recap recovery error: {error:#}");
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
+    let timer = runtime
+        .series
+        .as_ref()
+        .and_then(|series| series.current.as_ref())
+        .map(|(_, timer)| timer.set_paused(paused));
     if let (Some(db), Some(id)) = (&runtime.database, runtime.match_id)
-        && let Err(error) = db.set_paused(id, runtime.match_state.tick, paused).await
+        && let Err(error) = db
+            .set_paused(id, runtime.match_state.tick, paused, timer)
+            .await
     {
         eprintln!("operator action error: {error:#}");
         return StatusCode::SERVICE_UNAVAILABLE;
     }
     runtime.paused = paused;
+    if let Some((_, current_timer)) = runtime
+        .series
+        .as_mut()
+        .and_then(|series| series.current.as_mut())
+        && let Some(timer) = timer
+    {
+        *current_timer = timer;
+    }
     StatusCode::NO_CONTENT
 }
 
@@ -466,8 +559,7 @@ async fn main() -> anyhow::Result<()> {
     default_rules.validate().map_err(anyhow::Error::msg)?;
     let runtime = if let Ok(url) = env::var("KC_DATABASE_URL") {
         let db = Database::connect(&url).await?;
-        let (id, rules, match_state, teams, paused) = db.load_or_create(&default_rules).await?;
-        Runtime::with_database(db, id, rules, match_state, teams, paused, default_rules)
+        db.load_or_create(default_rules).await?
     } else if dev_mode {
         eprintln!("KC_DATABASE_URL missing: dev-only RAM mode; progress will not survive restart");
         Runtime::new(default_rules)
@@ -485,12 +577,7 @@ async fn main() -> anyhow::Result<()> {
         let state = connect_state.clone();
         async move {
             let runtime = state.runtime.lock().await;
-            let snapshot = Snapshot {
-                version: 1,
-                paused: runtime.paused,
-                rules: runtime.rules.clone(),
-                match_state: runtime.match_state.clone(),
-            };
+            let snapshot = runtime.snapshot();
             let _ = socket.emit("match.snapshot.v1", &snapshot);
         }
     });
@@ -507,12 +594,7 @@ async fn main() -> anyhow::Result<()> {
                     eprintln!("database tick error: {error:#}");
                     runtime.paused = true;
                 }
-                Snapshot {
-                    version: 1,
-                    paused: runtime.paused,
-                    rules: runtime.rules.clone(),
-                    match_state: runtime.match_state.clone(),
-                }
+                runtime.snapshot()
             };
             send_counter = (send_counter + 1) % 2;
             if send_counter == 0 {
@@ -594,6 +676,7 @@ mod tests {
         .unwrap();
         runtime.rules.validate().unwrap();
         runtime.match_state = GameState::new(1, &runtime.rules);
+        runtime.series = None;
 
         assert_eq!(runtime.rules.version, 1);
         assert!(runtime.match_state.reinforcements.is_none());
