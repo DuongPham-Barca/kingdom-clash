@@ -87,11 +87,17 @@ Vòng từ luật v4 có thêm `series` ở cấp snapshot. Trường này có c
 
 `series.recap` chỉ có trong màn kết quả, gồm `outcome`, `remaining_seconds`, `highlight` và `awards` của trận. `series.highlight` và `series.awards` là thống kê cả loạt sau khi có đội thắng. Điểm nổi bật chứa mốc thua sâu nhất và mốc vượt lên, mỗi mốc có tick và HP hai bên. Danh hiệu chứa biệt danh mock, phe và điểm. ID người xem nội bộ chỉ dùng phía server. Vòng v1–v3 không có trường `series`.
 
-Trong luật v5, `rules.phase_5d` chứa `spawn_tick`, `expires_tick`, `spawn_x`, hai mốc `red_goal_x` và `blue_goal_x`, `radius` và `speed`. `match_state.supply_cart` có `x`, `red_units`, `blue_units` và `status`. Trường này được bỏ qua khi luật cũ đang chạy hoặc giới hạn tick của trận không vượt mốc mở xe.
+Từ luật v5, `rules.phase_5d` chứa `spawn_tick`, `expires_tick`, `spawn_x`, hai mốc `red_goal_x` và `blue_goal_x`, `radius` và `speed`. `match_state.supply_cart` có `x`, `red_units`, `blue_units` và `status`. Trường này được bỏ qua khi luật cũ đang chạy hoặc giới hạn tick của trận không vượt mốc mở xe.
 
 - `waiting` là đang chờ mở. `active` gửi thêm `control` bằng `idle`, `contested`, `red` hoặc `blue`. Số quân là số đã xét ngay trước bước di chuyển ở tick đó. Tick mở xe có số quân bằng 0, xét quyền từ tick sau.
 - `delivered` gửi `team`, `tick` và `spawned`, kể cả khi đội hình đã đầy. `expired` gửi tick hết hạn. `closed` là trận đã đóng mục tiêu đang chờ hoặc đang hoạt động.
 - HTTP và Socket.IO dùng chung trạng thái này. Client nội suy vị trí xe và hiển thị kết quả gần nhất từ tick đã ghi.
+
+Từ luật v6, `rules.phase_5e` chứa `final_ticks`, `zone_width`, `min_attackers`, `hold_ticks`, `warning_ticks`, `bonus_ticks` và `bonus_percent`. `match_state.stone_bridge` chứa `opens_tick` và mảng `gates`, lần lượt là cổng `red` và `blue`. Cả hai trường Phase 5E đều vắng mặt ở luật v1–v5.
+
+- Mỗi cổng gửi `owner`, `attackers`, `defenders`, `pressure_ticks` và `status`. Số quân lấy từ bước xét sau combat và trước khi cấp quân thưởng. `waiting` chờ mở, `ready` đã mở với tiến độ 0, `pressured` đang ép và `warning` là sắp vỡ.
+- `breached` và `spent` gửi thêm `breached_tick` và `bonus_ends_tick`. Tăng sát thương từ tick sau khi vỡ đến hết `bonus_ends_tick`. Trận đã kết thúc đặt cổng vỡ thành `spent`, cổng chưa vỡ thành `closed`. Mốc đã gửi là thời hạn dự kiến, có thể bị cắt ngắn khi trận kết thúc.
+- HTTP và Socket.IO dùng chung snapshot v1. Client lấy thanh ép và đồng hồ từ trạng thái server, phát hiệu ứng vỡ khi thấy chuyển tiếp trong cùng phiên kết nối và cùng trận.
 
 ## 5. Thông báo quà mẫu tới màn phát
 

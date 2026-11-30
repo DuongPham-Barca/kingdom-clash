@@ -193,6 +193,33 @@ button { font: inherit; }
 .stage[data-giant-lanes] .flag-hud { top: 39%; }
 .stage[data-giant-lanes] .lane-bottom { top: 55.5%; }
 
+.gate-hud {
+  position: absolute;
+  top: 27%;
+  z-index: 3;
+  width: 34cqw;
+  padding: .75cqw 1.3cqw;
+  border: 1px solid #b58a5680;
+  border-inline-start: 2px solid var(--team-color);
+  border-radius: .65cqw;
+  background: #090f1bea;
+  box-shadow: 0 2px 8px #04091094;
+  pointer-events: none;
+}
+.gate-hud.red { left: 4.75%; }
+.gate-hud.blue { right: 4.75%; border-inline-start: 1px solid #b58a5680; border-inline-end: 2px solid var(--team-color); text-align: end; }
+.gate-title { display: block; color: var(--team-color); font-size: 2.35cqw; }
+.gate-detail { display: block; margin-top: .28cqw; color: #f4e7cb; font-size: 2.13cqw; font-variant-numeric: tabular-nums; }
+.gate-hud[data-status='warning'] .gate-title,
+.gate-hud[data-status='breached'] .gate-detail { color: #ffdb92; }
+.gate-hud progress {
+  display: block;
+  width: 100%;
+  height: .72cqw;
+  margin-top: .48cqw;
+  accent-color: #ffbe67;
+}
+
 .cart-hud {
   --cart-color: var(--gold);
   position: absolute;

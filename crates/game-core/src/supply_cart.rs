@@ -498,6 +498,7 @@ mod tests {
         let legacy = Rules {
             version: 4,
             phase_5d: None,
+            phase_5e: None,
             ..rules()
         };
         assert!(legacy.validate().is_ok());

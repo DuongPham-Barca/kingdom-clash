@@ -434,6 +434,7 @@ async function runGiants(binary, dbPort) {
     const legacyRules = { ...initial.rules, version };
     delete legacyRules.phase_5b;
     delete legacyRules.phase_5d;
+    delete legacyRules.phase_5e;
     if (version === 1) delete legacyRules.phase_5a;
     const rulesJson = JSON.stringify(legacyRules).replaceAll("'", "''");
     updateFixture(`UPDATE matches SET status = 'finished', ended_at = now() WHERE status = 'active';
@@ -622,7 +623,8 @@ async function runSupplyCart(binary, dbPort) {
   });
   const firstPacket = waitForSocket('match.snapshot.v1');
   socket.connect();
-  assert.equal((await firstPacket).rules.version, 5);
+  const initial = await firstPacket;
+  assert.ok(initial.rules.phase_5d, 'Luật hiện tại cần hỗ trợ xe tiếp tế');
 
   async function restart(prepare) {
     await Promise.all([waitForSocket('disconnect'), stopServer()]);
@@ -690,13 +692,144 @@ async function runSupplyCart(binary, dbPort) {
   console.log('OK: giao hàng cho Thủy Quốc một lần, sinh đúng 1 thiết giáp và 2 bộ binh, restart giữ nguyên kết quả');
 }
 
+async function runStoneBridge(binary, dbPort) {
+  const address = await startServer(binary, dbPort, '127.0.0.1:0');
+  baseUrl = `http://${address}`;
+  const current = () => request('/api/matches/current');
+  const control = action => request(`/api/admin/${action}`, { admin: true, method: 'POST', status: 204 });
+  const gateOf = ({ match_state }) => match_state.stone_bridge.gates.find(gate => gate.owner === 'red');
+  const red = 'bridge-red';
+  const blue = 'bridge-blue';
+
+  socket = io(baseUrl, {
+    transports: ['websocket'], autoConnect: false, timeout,
+    reconnectionDelay: 100, reconnectionDelayMax: 300, randomizationFactor: 0,
+  });
+  const first = waitForSocket('match.snapshot.v1');
+  socket.connect();
+  assert.equal((await first).rules.version, 6);
+
+  async function restart(prepare) {
+    await Promise.all([waitForSocket('disconnect'), stopServer()]);
+    if (prepare) prepare();
+    const restored = waitForSocket('match.snapshot.v1', () => true, 'khôi phục cổng Cầu Đá');
+    await startServer(binary, dbPort, address);
+    return restored;
+  }
+  const jump = tick => restart(() => setCheckpoint(tick));
+  await restart(() => updateFixture(`UPDATE matches SET paused = true,
+    rules_json = jsonb_set(rules_json || '{"wave_every_ticks":0,"base_hp":2000}'::jsonb,
+      '{phase_5d}', (rules_json->'phase_5d') || '{"spawn_tick":1600,"expires_tick":1750}'::jsonb)
+    WHERE status = 'active'`));
+  await expectEvent(comment('bridge-red-team', red, 'đỏ'), 'accepted', 'team_selected');
+  await expectEvent(comment('bridge-blue-team', blue, 'xanh'), 'accepted', 'team_selected');
+  await jump(814);
+  await expectEvent(gift('bridge-bottom-tank', blue, 1, 'demo_tank'), 'accepted', 'gift_applied');
+  await jump(923);
+  await expectEvent(gift('bridge-middle-soldier', red, 1), 'accepted', 'gift_applied');
+  await jump(990);
+  await expectEvent(gift('bridge-first-wave', blue, 3, '5487'), 'accepted', 'gift_applied');
+  assert.equal((await current()).match_state.units.filter(unit =>
+    unit.team === 'blue' && unit.lane === 'top' && unit.kind === 'archer').length, 3);
+  await jump(1000);
+  await control('resume');
+  await expectEvent(comment('bridge-blue-vote', blue, 'cầu'), 'accepted', 'vote_recorded');
+  await control('pause');
+  await jump(1015);
+  await expectEvent(gift('bridge-second-wave', blue, 4, '5487'), 'accepted', 'gift_applied');
+  const beforeOpening = await jump(1199);
+  assert.equal(beforeOpening.match_state.stone_bridge.opens_tick, 1200);
+  assert.equal(gateOf(beforeOpening).status, 'waiting');
+  assert.deepEqual(beforeOpening.match_state.reinforcements.last_vote.blue, { lane: 'top', spawned: 2 });
+
+  const pressing = waitForSocket('match.snapshot.v1', packet => gateOf(packet).status === 'pressured', 'Thủy Quốc ép cổng');
+  await control('resume');
+  const initialPressure = await pressing;
+  assert.equal(initialPressure.match_state.red_base_hp - initialPressure.match_state.blue_base_hp, 120);
+  assert.equal(gateOf(initialPressure).attackers, 3);
+  await control('pause');
+  const pausedPressure = await current();
+  assert.ok(gateOf(pausedPressure).pressure_ticks > 0);
+  assert.deepEqual(await restart(), pausedPressure, 'Pause và restart phải giữ nguyên tiến độ ép');
+
+  await jump(1210);
+  await expectEvent(gift('bridge-defenders', red, 3, '5487'), 'accepted', 'gift_applied');
+  const tied = waitForSocket('match.snapshot.v1', packet => {
+    const gate = gateOf(packet);
+    return gate.status === 'ready' && gate.attackers === 3 && gate.defenders === 3;
+  }, 'ba quân thủ chặn đợt ép đầu');
+  const warning = waitForSocket('match.snapshot.v1', packet => gateOf(packet).status === 'warning',
+    'cảnh báo cổng sắp vỡ', 15_000);
+  const breach = waitForSocket('match.snapshot.v1', packet => gateOf(packet).status === 'breached',
+    'phá cổng Hỏa Quốc', 15_000);
+  await control('resume');
+  assert.equal(gateOf(await tied).pressure_ticks, 0);
+  const warned = gateOf(await warning);
+  assert.ok(warned.pressure_ticks >= 30 && warned.pressure_ticks < 40);
+  const broken = gateOf(await breach);
+  assert.equal(broken.pressure_ticks, 40);
+  assert.equal(broken.bonus_ends_tick, broken.breached_tick + 100);
+  assert.ok(broken.breached_tick >= 1250);
+  console.log(`OK: phiếu cầu gọi 2 quân, Finger Heart gọi cung thủ, thủ cân bằng đưa tiến độ về 0, cổng vỡ tick ${broken.breached_tick}`);
+
+  await control('pause');
+  const pausedBonus = await current();
+  assert.deepEqual(await restart(), pausedBonus, 'Pause và restart phải giữ nguyên HP và cửa sổ thưởng');
+  const nearExpiry = await jump(broken.bonus_ends_tick - 20);
+  assert.equal(gateOf(nearExpiry).status, 'breached');
+
+  // Snapshots arrive every two ticks. At this stage the attackers are at the base
+  // and their cooldown reset identifies one completed strike in the interval.
+  const samples = [nearExpiry];
+  const collect = packet => {
+    if (!packet.paused) samples.push(packet);
+  };
+  socket.on('match.snapshot.v1', collect);
+  const expired = waitForSocket('match.snapshot.v1', packet =>
+    packet.match_state.tick >= broken.bonus_ends_tick + 24, 'đòn đánh sau khi hết thưởng');
+  await control('resume');
+  const afterExpiry = await expired;
+  socket.off('match.snapshot.v1', collect);
+  assert.equal(gateOf(afterExpiry).status, 'spent');
+  assert.equal(gateOf(afterExpiry).breached_tick, broken.breached_tick);
+
+  const strikeDamage = { archer: 9, soldier: 12, tank: 10 };
+  const verified = { active: new Set(), spent: new Set() };
+  for (let i = 1; i < samples.length; i++) {
+    const previous = samples[i - 1].match_state;
+    const next = samples[i].match_state;
+    const elapsed = next.tick - previous.tick;
+    const inWindow = next.tick <= broken.bonus_ends_tick;
+    if (elapsed < 1 || elapsed > 2 || (!inWindow && previous.tick < broken.bonus_ends_tick)) continue;
+    if (previous.units.some(unit => unit.team === 'red' && unit.lane !== 'middle')) continue;
+    const beforeById = new Map(previous.units.map(unit => [unit.id, unit]));
+    const hits = next.units.filter(unit => {
+      const prior = beforeById.get(unit.id);
+      return unit.team === 'blue' && unit.x <= 40 && prior?.x <= 40 &&
+        unit.cooldown > Math.max(0, prior.cooldown - elapsed);
+    });
+    const damage = hits.reduce((sum, unit) => {
+      const base = strikeDamage[unit.kind];
+      verified[inWindow ? 'active' : 'spent'].add(unit.lane);
+      return sum + (inWindow && unit.lane === 'top' ? base + Math.floor(base / 4) : base);
+    }, 0);
+    assert.equal(previous.red_base_hp - next.red_base_hp, damage, `Sát thương tick ${previous.tick}–${next.tick}`);
+  }
+  for (const observed of Object.values(verified)) {
+    assert.ok(observed.has('top') && observed.has('bottom'), 'Cần thấy đòn đánh ở cả Cầu Đá và Bến Sông');
+  }
+  console.log('OK: sát thương từng đòn Cầu Đá +25% trong 100 tick, Bến Sông giữ mức gốc, hết thưởng trở về mức gốc');
+  console.log('OK: PostgreSQL và Socket.IO khôi phục đúng tiến độ, HP, tick phá cổng và thời gian thưởng sau restart');
+}
+
 try {
   const dbPort = /^127\.0\.0\.1:(\d+)$/.exec(compose('port', 'db', '5432').trim())?.[1];
   assert.ok(dbPort, 'Cần dịch vụ db local. Chạy docker compose up -d --wait db.');
   const binary = buildServer();
   compose('exec', '-T', 'db', 'createdb', '-U', 'kingdom', database);
   databaseCreated = true;
-  if (process.argv.includes('--cart')) await runSupplyCart(binary, dbPort);
+  if (process.argv.includes('--gate')) await runStoneBridge(binary, dbPort);
+  else if (process.argv.includes('--cart')) await runSupplyCart(binary, dbPort);
   else if (process.argv.includes('--series')) await runSeries(binary, dbPort);
   else if (process.argv.includes('--giants')) await runGiants(binary, dbPort);
   else if (process.argv.includes('--reinforcements')) await runReinforcements(binary, dbPort);
@@ -707,7 +840,9 @@ try {
   if (databaseCreated) compose('exec', '-T', 'db', 'dropdb', '-U', 'kingdom', database);
 }
 
-if (process.argv.includes('--cart')) {
+if (process.argv.includes('--gate')) {
+  console.log('PASS: Phase 5E — phá cổng Cầu Đá và thưởng sát thương');
+} else if (process.argv.includes('--cart')) {
   console.log('PASS: Phase 5D — hộ tống xe tiếp tế ở Bến Sông');
 } else if (process.argv.includes('--series')) {
   console.log('PASS: Phase 5C — thắng 2/3 và tổng kết loạt');

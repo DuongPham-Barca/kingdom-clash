@@ -4,10 +4,12 @@ use serde::{Deserialize, Serialize};
 
 mod giants;
 mod reinforcements;
+mod stone_bridge;
 mod supply_cart;
 
 pub use giants::{GiantBlock, GiantRules, SkillImpact};
 pub use reinforcements::{Phase5aRules, Reinforcements, VoteError};
+pub use stone_bridge::{GateStatus, StoneBridge, StoneBridgeRules, StoneGate};
 pub use supply_cart::{CartControl, CartStatus, SupplyCart, SupplyCartRules};
 
 pub const FIELD_WIDTH: i32 = 1000;
@@ -87,12 +89,14 @@ pub struct Rules {
     pub phase_5b: Option<GiantRules>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase_5d: Option<SupplyCartRules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_5e: Option<StoneBridgeRules>,
 }
 
 impl Default for Rules {
     fn default() -> Self {
         Self {
-            version: 5,
+            version: 6,
             base_hp: 1000,
             max_ticks: 1800,
             wave_every_ticks: 80,
@@ -100,6 +104,7 @@ impl Default for Rules {
             phase_5a: Some(Phase5aRules::default()),
             phase_5b: Some(GiantRules::default()),
             phase_5d: Some(SupplyCartRules::default()),
+            phase_5e: Some(StoneBridgeRules::default()),
         }
     }
 }
@@ -110,27 +115,32 @@ const fn legacy_rules_version() -> u16 {
 
 impl Rules {
     pub fn has_series(&self) -> bool {
-        matches!(self.version, 4 | 5)
+        matches!(self.version, 4..=6)
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !(1..=5).contains(&self.version) {
+        if !(1..=6).contains(&self.version) {
             return Err("unsupported_rules_version");
         }
         match (self.version, &self.phase_5a) {
             (1, None) => {}
-            (2..=5, Some(config)) => config.validate()?,
+            (2..=6, Some(config)) => config.validate()?,
             _ => return Err("invalid_phase_5a_config"),
         }
         match (self.version, &self.phase_5b) {
             (1 | 2, None) => {}
-            (3..=5, Some(config)) => config.validate()?,
+            (3..=6, Some(config)) => config.validate()?,
             _ => return Err("invalid_phase_5b_config"),
         }
         match (self.version, &self.phase_5d) {
             (1..=4, None) => {}
-            (5, Some(config)) => config.validate()?,
+            (5..=6, Some(config)) => config.validate()?,
             _ => return Err("invalid_phase_5d_config"),
+        }
+        match (self.version, &self.phase_5e) {
+            (1..=5, None) => {}
+            (6, Some(config)) => config.validate()?,
+            _ => return Err("invalid_phase_5e_config"),
         }
         if self.base_hp <= 0 {
             return Err("base_hp_must_be_positive");
@@ -182,6 +192,8 @@ pub struct GameState {
     pub giant_impacts: Vec<SkillImpact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supply_cart: Option<SupplyCart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stone_bridge: Option<StoneBridge>,
     #[serde(skip_serializing)]
     next_unit_id: u64,
 }
@@ -202,6 +214,10 @@ impl GameState {
                 .as_ref()
                 .filter(|config| rules.max_ticks > config.spawn_tick)
                 .map(|config| SupplyCart::new(config.spawn_x)),
+            stone_bridge: rules
+                .phase_5e
+                .as_ref()
+                .map(|config| StoneBridge::new(rules.max_ticks, config)),
             next_unit_id: 1,
         }
     }
@@ -284,6 +300,7 @@ impl GameState {
         let mut combat = giants::CombatEffects::default();
         let mut base_hits: Vec<(Team, i32)> = Vec::new();
 
+        let stone_bridge = self.stone_bridge.as_ref().zip(rules.phase_5e.as_ref());
         for unit in &mut self.units {
             unit.cooldown = unit.cooldown.saturating_sub(1);
             unit.ability_cooldown = unit.ability_cooldown.saturating_sub(1);
@@ -336,7 +353,17 @@ impl GameState {
             };
             if at_base {
                 if unit.cooldown == 0 {
-                    base_hits.push((unit.team.opponent(), stats.damage));
+                    let target = unit.team.opponent();
+                    let mut damage = stats.damage;
+                    if unit.lane == Lane::Top
+                        && let Some((bridge, config)) = stone_bridge
+                        && bridge.bonus_active(target, self.tick)
+                    {
+                        let bonus =
+                            (i64::from(damage) * i64::from(config.bonus_percent) / 100) as i32;
+                        damage = damage.saturating_add(bonus);
+                    }
+                    base_hits.push((target, damage));
                     unit.cooldown = stats.attack_every;
                 }
             } else {
@@ -366,6 +393,7 @@ impl GameState {
         }
         self.units.retain(|u| u.hp > 0);
         self.finish_if_needed(rules);
+        self.advance_stone_bridge(rules);
         self.advance_objectives(rules);
     }
 
@@ -421,6 +449,9 @@ impl GameState {
             self.giant_impacts.clear();
             if let Some(cart) = self.supply_cart.as_mut() {
                 cart.close();
+            }
+            if let Some(bridge) = self.stone_bridge.as_mut() {
+                bridge.close();
             }
             self.outcome = Some(match self.red_base_hp.cmp(&self.blue_base_hp) {
                 std::cmp::Ordering::Greater => Outcome::Red,
@@ -631,12 +662,13 @@ mod tests {
     fn rules_version_and_limits_are_validated() {
         let mut rules = Rules::default();
         assert!(rules.validate().is_ok());
-        rules.version = 6;
+        rules.version = 7;
         assert_eq!(rules.validate(), Err("unsupported_rules_version"));
         rules.version = 1;
         rules.phase_5a = None;
         rules.phase_5b = None;
         rules.phase_5d = None;
+        rules.phase_5e = None;
         rules.max_ticks = 0;
         assert_eq!(rules.validate(), Err("max_ticks_must_be_positive"));
     }

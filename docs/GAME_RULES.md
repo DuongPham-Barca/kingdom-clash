@@ -103,6 +103,13 @@ ID không có trong bảng trả `unknown_gift`. Một quà hợp lệ có thể
 - Giao hàng cấp một thiết giáp rồi tối đa hai bộ binh ở phía căn cứ nhà trên Bến Sông, trong giới hạn quân còn trống. Thứ tự cùng tick là cờ Trung Lộ, xe tiếp tế, rồi viện binh bỏ phiếu. Xe hết hạn trước bước di chuyển của tick 1100 và đóng ngay khi trận kết thúc.
 - Xe reset theo trận, kể cả lượt đánh lại vì hòa. Loạt v4 đang chơi kết thúc theo luật đã lưu. [Đặc tả Phase 5D](PHASE_5D_SUPPLY_CART_ESCORT.md) có thông số và ca nghiệm thu.
 
-## 10. Giới hạn hiện tại
+## 10. Phá cổng Cầu Đá từ luật v6
+
+- Trong phút cuối, Hỏa Quốc có thể ép cổng Thủy Quốc trong vùng `x = 880–1000`. Thủy Quốc ép cổng Hỏa Quốc trong vùng `x = 0–120`. Chỉ tính quân sống ở Cầu Đá, sau giao chiến và đẩy lùi. Người xem có thể bỏ phiếu `cầu` khi mở lượt điều quân.
+- Phe công cần ít nhất 3 quân và đông hơn phe thủ liên tục 40 tick (4 giây). Thiếu quân hoặc bị thủ bắt kịp sẽ đưa tiến độ về 0. Màn game cảnh báo **Cổng sắp vỡ** từ tick ép thứ 30.
+- Cổng chỉ vỡ một lần mỗi trận. Trong 100 tick bắt đầu từ tick sau khi vỡ, mỗi đòn Cầu Đá trúng căn cứ sau cổng được cộng 25% sát thương, làm tròn xuống theo từng đòn. Phá cổng không trừ HP ngay. Đòn vào quân, kỹ năng đặc biệt và đòn từ các tuyến khác giữ sát thương gốc.
+- Cổng vẫn hiện đã vỡ sau khi hết thưởng. Pause dừng tiến độ và đồng hồ thưởng. Mỗi trận mới đặt lại hai cổng. [Đặc tả Phase 5E](PHASE_5E_STONE_BRIDGE_GATE_BREACH.md) có thông số, ranh giới tick và kịch bản mock.
+
+## 11. Giới hạn hiện tại
 
 Chưa có doanh thu/giá trị quà, phần thưởng, xếp hạng đóng góp, giới hạn tốc độ gửi sự kiện, cân bằng qua dữ liệu LIVE thực tế hoặc nhiều trận song song. Các chỉ số trên chỉ dùng thử luồng gameplay; mọi thay đổi luật phải tăng version và có đường nâng cấp dữ liệu phát lại trước khi triển khai.

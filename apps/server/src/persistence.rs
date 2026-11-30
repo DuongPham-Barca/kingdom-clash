@@ -286,23 +286,27 @@ impl Database {
     pub async fn set_paused(
         &self,
         match_id: i64,
-        tick: u64,
+        state: &GameState,
         paused: bool,
         timer: Option<BreakTimer>,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         let (deadline, remaining) = timer.map(BreakTimer::columns).unwrap_or_default();
-        sqlx::query("UPDATE matches SET paused = $2, next_round_at_ms = $3, recap_remaining_ms = $4 WHERE id = $1")
+        let tick = i64::try_from(state.tick)?;
+        sqlx::query("UPDATE matches SET paused = $2, next_round_at_ms = $3, recap_remaining_ms = $4, tick_no = $5, red_base_hp = $6, blue_base_hp = $7 WHERE id = $1")
             .bind(match_id)
             .bind(paused)
             .bind(deadline)
             .bind(remaining)
+            .bind(tick)
+            .bind(state.red_base_hp)
+            .bind(state.blue_base_hp)
             .execute(&mut *tx)
             .await?;
         sqlx::query("INSERT INTO operator_actions (match_id, action, tick_no) VALUES ($1, $2, $3)")
             .bind(match_id)
             .bind(if paused { "pause" } else { "resume" })
-            .bind(i64::try_from(tick)?)
+            .bind(tick)
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;

@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import type { SeriesSnapshot } from './series-recap';
+import type { StoneBridgeRules, StoneBridgeSnapshot, StoneGate } from './stone-bridge';
 import { cartResultTicks, type CartRules, type CartSnapshot } from './supply-cart';
 import cannonUrl from './assets/rampart-cannon.webp?url';
 import soldierSwingUrl from './assets/soldier-swing.webp?url';
@@ -35,11 +36,12 @@ export type Snapshot = {
   version: number;
   paused: boolean;
   series?: SeriesSnapshot;
-  rules: { version: number; max_ticks: number; base_hp: number; phase_5a?: { flag_hold_ticks: number }; phase_5d?: CartRules };
+  rules: { version: number; max_ticks: number; base_hp: number; phase_5a?: { flag_hold_ticks: number }; phase_5d?: CartRules; phase_5e?: StoneBridgeRules };
   match_state: {
     tick: number; round: number; red_base_hp: number; blue_base_hp: number;
     units: Unit[]; outcome: Team | 'draw' | null; reinforcements?: Reinforcements; giant_impacts?: GiantImpact[];
     supply_cart?: CartSnapshot;
+    stone_bridge?: StoneBridgeSnapshot;
   };
 };
 
@@ -81,6 +83,7 @@ export class BattleScene extends Phaser.Scene {
   private giantSequences = new Map<number, number>();
   private elapsedSinceSnapshot = 0;
   private cartView?: { cart: CartSnapshot; rules: CartRules; x: number };
+  private gates: StoneGate[] = [];
   private round = 0;
   private tick = 0;
   private running = false;
@@ -133,6 +136,7 @@ export class BattleScene extends Phaser.Scene {
     const animate = continuous && !this.motionPreference.matches;
     this.running = !snapshot.paused && outcome === null;
     this.observeCart(snapshot, this.running && continuous && animateSnapshot);
+    this.observeStoneBridge(snapshot, this.running && animate && animateSnapshot);
     if (!sameRound) {
       for (const { sprite } of this.movers.values()) sprite.destroy();
       this.movers.clear();
@@ -201,6 +205,44 @@ export class BattleScene extends Phaser.Scene {
     }
     const x = interpolate && this.cartView ? this.cartView.x : unitX(cart.x);
     this.cartView = { cart, rules, x };
+  }
+
+  private observeStoneBridge(snapshot: Snapshot, animate: boolean) {
+    const { stone_bridge: bridge, outcome } = snapshot.match_state;
+    const previous = this.gates;
+    this.gates = outcome ? [] : bridge?.gates.filter(gate => gate.status !== 'waiting') ?? [];
+    if (!animate) return;
+    for (const gate of this.gates) {
+      const oldGate = previous.find(old => old.owner === gate.owner);
+      if (oldGate && oldGate.breached_tick === undefined && gate.breached_tick !== undefined) {
+        this.pulse(unitX(gate.owner === 'red' ? 25 : 975), laneY.top - 14, 0xffd99c, true);
+      }
+    }
+  }
+
+  private drawStoneBridge() {
+    for (const gate of this.gates) {
+      const x = unitX(gate.owner === 'red' ? 25 : 975);
+      const y = laneY.top + 18;
+      const broken = gate.breached_tick !== undefined;
+      const hot = gate.status === 'warning' || gate.status === 'breached';
+      const color = hot ? 0xffc57b : accent[gate.owner];
+      this.effects.fillStyle(0x080c14, 0.88);
+      this.effects.fillRoundedRect(x - 12, y - 8, 24, 16, 3);
+      this.effects.lineStyle(hot ? 2 : 1, color, gate.status === 'spent' ? 0.62 : 0.95);
+      this.effects.strokeRoundedRect(x - 12, y - 8, 24, 16, 3);
+      if (broken) {
+        this.effects.beginPath();
+        this.effects.moveTo(x - 5, y - 4);
+        this.effects.lineTo(x + 1, y - 1);
+        this.effects.lineTo(x - 2, y + 2);
+        this.effects.lineTo(x + 6, y + 4);
+        this.effects.strokePath();
+      } else {
+        this.effects.strokeRoundedRect(x - 5, y - 4, 10, 9, 3);
+        this.effects.lineBetween(x, y - 3, x, y + 4);
+      }
+    }
   }
 
   private drawSupplyCart(delta: number) {
@@ -422,6 +464,7 @@ export class BattleScene extends Phaser.Scene {
       }
       return true;
     });
+    this.drawStoneBridge();
     this.drawSupplyCart(delta);
   }
 

@@ -509,9 +509,7 @@ async fn set_paused(state: AppState, headers: HeaderMap, paused: bool) -> Status
         .and_then(|series| series.current.as_ref())
         .map(|(_, timer)| timer.set_paused(paused));
     if let (Some(db), Some(id)) = (&runtime.database, runtime.match_id)
-        && let Err(error) = db
-            .set_paused(id, runtime.match_state.tick, paused, timer)
-            .await
+        && let Err(error) = db.set_paused(id, &runtime.match_state, paused, timer).await
     {
         eprintln!("operator action error: {error:#}");
         return StatusCode::SERVICE_UNAVAILABLE;
@@ -695,26 +693,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cart_starts_on_a_new_series_after_the_v4_series_finishes() {
-        let next_rules = Rules::default();
-        let old_rules = Rules {
-            version: 4,
-            phase_5d: None,
-            ..next_rules.clone()
-        };
-        let mut runtime = Runtime::new(next_rules);
-        runtime.install_round(None, 1, old_rules, Some(SeriesKey::first(1)));
-        for expected_version in [4, 5] {
-            runtime.match_state.blue_base_hp = 0;
-            runtime.advance().await.unwrap();
-            let (_, timer) = runtime.series.as_mut().unwrap().current.as_mut().unwrap();
-            *timer = BreakTimer::Deadline(0);
-            runtime.advance().await.unwrap();
-            assert_eq!(runtime.rules.version, expected_version);
-            assert_eq!(
-                runtime.match_state.supply_cart.is_some(),
-                expected_version == 5
-            );
+    async fn new_objectives_wait_for_the_next_series() {
+        for saved_version in [4, 5] {
+            let next_rules = Rules::default();
+            let mut saved_rules = next_rules.clone();
+            saved_rules.version = saved_version;
+            saved_rules.phase_5e = None;
+            if saved_version == 4 {
+                saved_rules.phase_5d = None;
+            }
+            saved_rules.validate().unwrap();
+
+            let mut runtime = Runtime::new(next_rules);
+            runtime.install_round(None, 1, saved_rules, Some(SeriesKey::first(1)));
+            for expected_version in [saved_version, 6] {
+                runtime.match_state.blue_base_hp = 0;
+                runtime.advance().await.unwrap();
+                let (_, timer) = runtime.series.as_mut().unwrap().current.as_mut().unwrap();
+                *timer = BreakTimer::Deadline(0);
+                runtime.advance().await.unwrap();
+                assert_eq!(runtime.rules.version, expected_version);
+                assert_eq!(
+                    runtime.match_state.supply_cart.is_some(),
+                    expected_version >= 5
+                );
+                assert_eq!(
+                    runtime.match_state.stone_bridge.is_some(),
+                    expected_version == 6
+                );
+            }
         }
     }
 
@@ -724,6 +731,7 @@ mod tests {
         saved_rules["version"] = 2.into();
         saved_rules.as_object_mut().unwrap().remove("phase_5b");
         saved_rules.as_object_mut().unwrap().remove("phase_5d");
+        saved_rules.as_object_mut().unwrap().remove("phase_5e");
         let rules: Rules = serde_json::from_value(saved_rules).unwrap();
         rules.validate().unwrap();
         let mut runtime = Runtime::new(rules);

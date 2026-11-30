@@ -4,6 +4,7 @@ import { BattleScene, type GiantKind, type Lane, type Snapshot, type Team } from
 import giftCatalog from '../../../config/mock-tiktok-gifts.json';
 import { showSeries } from './series-recap';
 import { showSupplyCart } from './supply-cart';
+import { showStoneBridge } from './stone-bridge';
 import './style.css';
 
 const serverUrl = import.meta.env.VITE_SERVER_URL || 'http://localhost:3000';
@@ -146,8 +147,11 @@ function showReinforcements(snapshot: Snapshot, previous?: Snapshot) {
   if (!reinforcements || outcome) return;
 
   const seconds = vote ? Math.ceil((vote.close_tick - tick) / 10) : 0;
+  const siegeActive = snapshot.match_state.stone_bridge?.gates.some(gate =>
+    gate.status === 'pressured' || gate.status === 'warning');
+  const votePrompt = siegeActive ? 'Gõ cầu tiếp viện · giữa · sông' : 'Gõ cầu · giữa · sông';
   $('vote-status').textContent = vote
-    ? `Gõ cầu · giữa · sông  |  ${snapshot.paused ? 'Tạm dừng' : `Chốt sau ${seconds}s`}`
+    ? `${votePrompt}  |  ${snapshot.paused ? 'Tạm dừng' : `Chốt sau ${seconds}s`}`
     : 'Chờ lượt điều quân';
   const result = reinforcements.last_vote;
   const showResult = !!result && tick - result.tick < 60;
@@ -220,6 +224,7 @@ function showSnapshot(snapshot: Snapshot, fromSocket = false) {
     : String(match.round).padStart(2, '0');
   showSeries(snapshot.series, snapshot.paused);
   showSupplyCart(snapshot);
+  showStoneBridge(snapshot);
   const seconds = Math.max(0, Math.ceil((snapshot.rules.max_ticks - match.tick) / 10));
   $('timer').textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   $('timer').classList.toggle('closing', seconds <= 20);

@@ -491,10 +491,12 @@ mod tests {
 
     #[test]
     fn versions_without_giants_cannot_summon_them_and_finish_clears_active_giants() {
-        let (mut state, mut rules) = setup();
+        let (_, mut rules) = setup();
         rules.version = 2;
         rules.phase_5b = None;
         rules.phase_5d = None;
+        rules.phase_5e = None;
+        let mut state = GameState::new(1, &rules);
         assert!(rules.validate().is_ok());
         let command = Command::SummonGiant {
             team: Team::Red,
