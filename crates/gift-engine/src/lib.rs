@@ -1,4 +1,4 @@
-//! Version 1 game effects and the offline gift catalog.
+//! Versioned game effects and the offline gift catalog.
 
 use game_core::{Command, Lane, Team, UnitKind};
 use serde::Deserialize;
@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 struct MockGift {
     ids: Vec<String>,
     effect: String,
+    giant: Option<UnitKind>,
 }
 
 static MOCK_GIFTS: LazyLock<Vec<MockGift>> = LazyLock::new(|| {
@@ -15,17 +16,40 @@ static MOCK_GIFTS: LazyLock<Vec<MockGift>> = LazyLock::new(|| {
         .expect("valid bundled mock TikTok gift catalog")
 });
 
-pub fn commands_for_mock_gift(gift_id: &str, count: u8, team: Team) -> GiftMapping {
-    let effect = MOCK_GIFTS
+fn mock_gift(gift_id: &str) -> Option<&'static MockGift> {
+    MOCK_GIFTS
         .iter()
         .find(|gift| gift.ids.iter().any(|id| id == gift_id))
-        .map_or(gift_id, |gift| gift.effect.as_str());
+}
+
+pub fn giant_kind_for_mock_gift(gift_id: &str, rules_version: u16) -> Option<UnitKind> {
+    if rules_version != 3 {
+        return None;
+    }
+    mock_gift(gift_id).and_then(|gift| gift.giant)
+}
+
+pub fn commands_for_mock_gift(
+    gift_id: &str,
+    count: u8,
+    team: Team,
+    rules_version: u16,
+) -> GiftMapping {
+    if let Some(kind) = giant_kind_for_mock_gift(gift_id, rules_version) {
+        return if count == 1 {
+            GiftMapping::Giant(kind)
+        } else {
+            GiftMapping::InvalidCount
+        };
+    }
+    let effect = mock_gift(gift_id).map_or(gift_id, |gift| gift.effect.as_str());
     commands_for_gift(effect, count, team)
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum GiftMapping {
     Commands(Vec<Command>),
+    Giant(UnitKind),
     UnknownGift,
     InvalidCount,
 }
@@ -98,16 +122,49 @@ mod tests {
             ("6369", "demo_hero"),
         ] {
             assert_eq!(
-                commands_for_mock_gift(id, 1, Team::Red),
+                commands_for_mock_gift(id, 1, Team::Red, 2),
                 commands_for_gift(effect, 1, Team::Red)
             );
         }
         assert_eq!(
-            commands_for_mock_gift("6369", 5, Team::Blue),
+            commands_for_mock_gift("6369", 5, Team::Blue, 2),
             GiftMapping::InvalidCount
         );
         assert_eq!(
-            commands_for_mock_gift("Rose", 1, Team::Blue),
+            commands_for_mock_gift("Rose", 1, Team::Blue, 3),
+            GiftMapping::UnknownGift
+        );
+    }
+
+    #[test]
+    fn only_version_three_triggers_giants_from_the_catalog_ids() {
+        for (id, kind) in [
+            ("11046", UnitKind::GiantGuard),
+            ("6369", UnitKind::GiantWarlord),
+        ] {
+            assert_eq!(
+                commands_for_mock_gift(id, 1, Team::Blue, 3),
+                GiftMapping::Giant(kind)
+            );
+            assert_eq!(
+                commands_for_mock_gift(id, 2, Team::Blue, 3),
+                GiftMapping::InvalidCount
+            );
+            assert!(matches!(
+                commands_for_mock_gift(id, 1, Team::Blue, 1),
+                GiftMapping::Commands(_)
+            ));
+        }
+        assert!(matches!(
+            commands_for_mock_gift("demo_hero", 1, Team::Blue, 3),
+            GiftMapping::Commands(_)
+        ));
+        assert!(matches!(
+            commands_for_mock_gift("demo_tank", 2, Team::Blue, 3),
+            GiftMapping::Commands(_)
+        ));
+        assert_eq!(
+            commands_for_mock_gift("giant_guard", 1, Team::Blue, 3),
             GiftMapping::UnknownGift
         );
     }

@@ -3,6 +3,6 @@
   { "ids": ["5487"], "name": "Finger Heart", "coins": 5, "effect": "demo_archer" },
   { "ids": ["5658"], "name": "Perfume", "coins": 20, "effect": "demo_heal" },
   { "ids": ["5660", "5924"], "name": "Hand Heart", "coins": 100, "effect": "demo_strike" },
-  { "ids": ["11046"], "name": "Galaxy", "coins": 1000, "effect": "demo_tank" },
-  { "ids": ["6369"], "name": "Lion", "coins": 29999, "effect": "demo_hero" }
+  { "ids": ["11046"], "name": "Galaxy", "coins": 1000, "effect": "demo_tank", "giant": "giant_guard" },
+  { "ids": ["6369"], "name": "Lion", "coins": 29999, "effect": "demo_hero", "giant": "giant_warlord" }
 ]

@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { io } from 'socket.io-client';
-import { BattleScene, type Lane, type Snapshot, type Team } from './battle-scene';
+import { BattleScene, type GiantKind, type Lane, type Snapshot, type Team } from './battle-scene';
 import giftCatalog from '../../../config/mock-tiktok-gifts.json';
 import './style.css';
 
@@ -19,11 +19,14 @@ const gifts = {
   demo_archer: { label: 'Cung thủ tiếp viện', icon: '🏹', lane: 'top', action: 'spawn' },
   demo_tank: { label: 'Thiết giáp tiếp viện', icon: '🛡', lane: 'bottom', action: 'spawn' },
   demo_hero: { label: 'Tướng xuất trận', icon: '♛', lane: 'middle', action: 'spawn' },
+  giant_guard: { label: 'Thiết Giáp Khổng Lồ', icon: '🛡', lane: 'bottom', action: 'spawn' },
+  giant_warlord: { label: 'Tướng Khổng Lồ', icon: '♛', lane: 'middle', action: 'spawn' },
   demo_heal: { label: 'Hồi máu căn cứ', icon: '✚', lane: 'middle', action: 'heal' },
   demo_strike: { label: 'Tập kích trung lộ', icon: '✶', lane: 'middle', action: 'strike' },
 } satisfies Record<string, { label: string; icon: string; lane: Lane; action: 'spawn' | 'heal' | 'strike' }>;
 
-type GiftNotice = { version: number; round: number; team: Team; gift_id: string; count: number };
+type GiftNotice = { version: number; round: number; team: Team; gift_id: string; count: number; giant_kind?: GiantKind };
+const giantSkills = { giant_guard: 'Húc Phá Tuyến', giant_warlord: 'Địa Chấn' };
 type EventResponse = { version: number; status: 'accepted' | 'ignored'; reason: string };
 
 document.body.classList.toggle('obs', new URLSearchParams(location.search).has('obs'));
@@ -49,6 +52,7 @@ let impactRound = 0;
 let team: Team | null = null;
 let paused = false;
 let giftCount = 1;
+let giantGiftsActive = false;
 const viewerId = crypto.randomUUID();
 const socket = io(serverUrl, { transports: ['websocket'], reconnection: true });
 
@@ -69,20 +73,24 @@ function showGift(notice: GiftNotice) {
   if (notice.version !== 1 || notice.round < latestRound || notice.round < impactRound) return;
   if (notice.team !== 'red' && notice.team !== 'blue') return;
   const entry = giftCatalog.find(item => item.effect === notice.gift_id || item.ids.includes(notice.gift_id));
-  if (!entry || !Object.hasOwn(gifts, entry.effect)) return;
-  const gift = gifts[entry.effect as keyof typeof gifts];
+  if (!entry) return;
+  const effect = notice.giant_kind ?? entry.effect;
+  if (!Object.hasOwn(gifts, effect)) return;
+  const gift = gifts[effect as keyof typeof gifts];
   resetImpact(notice.round);
   if (notice.round === latestRound) battle.react(notice.team, gift.lane, gift.action);
 
   const item = document.createElement('li');
   item.className = notice.team;
-  item.classList.toggle('featured', entry.effect === 'demo_hero' || notice.count >= 5);
+  item.classList.toggle('featured', !!notice.giant_kind || entry.effect === 'demo_hero' || notice.count >= 5);
   const icon = document.createElement('span');
   icon.className = 'impact-icon';
   icon.setAttribute('aria-hidden', 'true');
   icon.textContent = gift.icon;
   const label = document.createElement('strong');
-  label.textContent = `${entry.name} · ${gift.label}`;
+  label.textContent = notice.giant_kind
+    ? `${entry.name} · ${gift.label} · ${laneNames[gift.lane]}`
+    : `${entry.name} · ${gift.label}`;
   const side = document.createElement('span');
   side.className = 'impact-side';
   side.textContent = `${teamNames[notice.team]}${notice.count > 1 ? ` ×${notice.count}` : ''}`;
@@ -213,7 +221,13 @@ function showSnapshot(snapshot: Snapshot, fromSocket = false) {
   if (match.outcome) {
     result.textContent = match.outcome === 'draw' ? 'Hòa trận' : `${teamNames[match.outcome]} chiến thắng`;
   }
-  battle.setSnapshot(snapshot);
+  const hasGiantGifts = snapshot.rules.version === 3;
+  if (giantGiftsActive !== hasGiantGifts) {
+    giantGiftsActive = hasGiantGifts;
+    $('stage').toggleAttribute('data-giant-lanes', hasGiantGifts);
+    updateGiftHints();
+  }
+  battle.setSnapshot(snapshot, fromSocket && !firstSocketSnapshot);
   const previous = fromSocket && !firstSocketSnapshot && previousLiveSnapshot?.match_state.round === match.round
     ? previousLiveSnapshot : undefined;
   showReinforcements(snapshot, previous);
@@ -242,6 +256,10 @@ const reasons: Record<string, string> = {
   vote_unchanged: 'Bạn đã bỏ phiếu cho tuyến này.',
   vote_closed: 'Lượt điều quân đang đóng.',
   vote_paused: 'Trận đang tạm dừng.',
+  invalid_gift_count: 'Quà này chỉ gửi được ×1 mỗi lần.',
+  giant_paused: 'Trận đang tạm dừng. Hãy gửi lại khi tiếp tục.',
+  giant_team_cap: 'Phe này đã có một lính khổng lồ trên sân.',
+  unit_cap_reached: 'Đội hình phe này đã đầy.',
   gift_applied: 'Đã gửi quà mẫu. Xem tác động trên chiến trường.',
 };
 
@@ -292,15 +310,31 @@ for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>('[d
   button.addEventListener('click', () => void sendEvent({ kind: 'comment', comment: button.dataset.vote }));
 }
 
-for (const button of giftButtons) {
-  const entry = giftCatalog.find(item => item.effect === button.dataset.gift);
+const giftButtonEntries = giftButtons.map(button => ({
+  button,
+  entry: giftCatalog.find(item => item.effect === button.dataset.gift),
+  defaultHint: button.querySelector('small')!.textContent,
+}));
+
+function updateGiftHints() {
+  for (const { button, entry, defaultHint } of giftButtonEntries) {
+    if (!entry?.giant) continue;
+    const kind = entry.giant as GiantKind;
+    button.toggleAttribute('data-giant', giantGiftsActive);
+    button.querySelector('small')!.textContent = giantGiftsActive
+      ? `${giantSkills[kind]} · ${laneNames[gifts[kind].lane]} · ×1`
+      : defaultHint;
+  }
+}
+
+for (const { button, entry } of giftButtonEntries) {
   if (!entry) {
     button.disabled = true;
     continue;
   }
   button.querySelector('.gift-name')!.textContent = `${entry.name} · ${entry.coins.toLocaleString('vi-VN')} coin`;
   button.addEventListener('click', () => {
-    const count = entry.effect === 'demo_hero' ? 1 : giftCount;
+    const count = entry.effect === 'demo_hero' || (giantGiftsActive && entry.giant) ? 1 : giftCount;
     void sendEvent({ kind: 'gift', gift_id: entry.ids[0], count });
   });
 }

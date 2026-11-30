@@ -39,7 +39,9 @@ Response v1 có dạng `{"version":1,"status":"accepted|ignored","reason":"reaso
 
 Reason code gameplay hiện có: `team_selected`, `already_on_team`, `team_locked`, `comment_not_command`, `team_required`, `gift_applied`, `unknown_gift`, `invalid_gift_count`, `match_finished`, `duplicate_event`. `gift_applied` xác nhận lệnh hợp lệ, không bảo đảm hiệu ứng nhìn thấy nếu đã chạm trần quân/HP hoặc không có mục tiêu.
 
-Luật trận v2 nhận lệnh tuyến qua `kind=comment` với nội dung `cầu/cau`, `giữa/giua` hoặc `sông/song`. `vote_recorded` là phiếu mới hoặc phiếu đã đổi tuyến. `vote_closed`, `vote_unchanged`, `vote_paused` và `team_required` là các phản hồi bỏ qua. `duplicate_event` có ưu tiên như với các sự kiện hiện có.
+Luật trận từ v2 nhận lệnh tuyến qua `kind=comment` với nội dung `cầu/cau`, `giữa/giua` hoặc `sông/song`. `vote_recorded` là phiếu mới hoặc phiếu đã đổi tuyến. `vote_closed`, `vote_unchanged`, `vote_paused` và `team_required` là các phản hồi bỏ qua. `duplicate_event` có ưu tiên như với các sự kiện hiện có.
+
+Trong luật v3, Galaxy và Lion là quà mock triệu hồi lính khổng lồ với `count=1`. Hai quà này trả thêm các lý do bỏ qua `giant_paused`, `giant_team_cap` hoặc `unit_cap_reached`, tùy trạng thái trận. Quà lớn được chấp nhận với `gift_applied` khi đã tạo một quân. Cú pháp đầu vào và khóa chống trùng giữ nguyên.
 
 ## 3. Chống trùng, thứ tự và ranh giới trận
 
@@ -70,12 +72,16 @@ Namespace `/`, sự kiện **`match.snapshot.v1`**. Server gửi ngay khi kết 
 
 `outcome` là `null`, `red`, `blue` hoặc `draw`. `units` là trạng thái có thẩm quyền từ Rust. Client bỏ snapshot cũ hơn theo `(round, tick)`, dùng snapshot mới nhất để nội suy hình ảnh; khi reconnect nhận lại trạng thái đầy đủ. `GET /api/matches/current` trả cùng dạng snapshot để tải ban đầu. Frontend không tính sát thương/kết quả.
 
-Vòng luật v2 có thêm `rules.phase_5a` và `match_state.reinforcements`. Số phiên bản của snapshot vẫn là 1. Trạng thái bổ sung gồm:
+Vòng từ luật v2 có thêm `rules.phase_5a` và `match_state.reinforcements`. Số phiên bản của snapshot vẫn là 1. Trạng thái bổ sung gồm:
 
 - `vote` đang mở hoặc `null`. Khi mở có `index` tính từ 0, `close_tick` và các mảng chỉ số phiếu `red`, `blue` theo thứ tự `top/middle/bottom`.
 - `last_vote` là kết quả gần nhất hoặc `null`. Có `index`, `tick` chốt và kết quả riêng từng phe. Kết quả phe là `{lane, spawned}` hoặc `null` khi phe có 0 phiếu. `spawned` là số quân thực sự xuất.
 - `flag.status` có giá trị `waiting`, `empty`, `contested`, `holding` hoặc `captured`. `holding` gửi thêm `team` và `ticks`. `captured` gửi thêm `team`, `tick` và `spawned`.
 - `revision` tăng theo mỗi lần ghi hoặc đổi phiếu hợp lệ trong vòng. Client dùng `(round, tick, revision)` để loại snapshot biểu quyết cũ, rồi dùng snapshot đầu tiên của phiên Socket.IO mới làm mốc khi kết nối lại. Snapshot công khai chỉ có tổng phiếu.
+
+Trong luật v3, `rules.phase_5b` lưu thông số lính khổng lồ. Hai loại quân mới là `giant_guard` và `giant_warlord`. Các quân này có trường `giant` chứa `max_hp`, `expires_tick`, `sequence` và `windup`. `windup` có thể là `null` hoặc chứa `starts_tick`, `impact_tick` và `area` gồm `origin_x`, `min_x`, `max_x`. Tọa độ hai mép công bố theo logic và renderer giới hạn vùng hiển thị vào biên sân.
+
+`match_state.giant_impacts` có thể xuất hiện khi có tín hiệu tung đòn trong 10 tick gần nhất. Mỗi phần tử có `unit_id`, `sequence`, `tick`, `kind`, `lane`, `team`, `area` và `hit_count`. Dùng bộ `(round, unit_id, sequence)` để phát hiệu ứng một lần. Snapshot đầu từ phiên Socket.IO mới khôi phục trạng thái báo đòn và đánh dấu tín hiệu cũ đã thấy.
 
 ## 5. Thông báo quà mẫu tới màn phát
 
@@ -85,7 +91,7 @@ Rust phát `match.gift.v1` trong namespace `/` sau khi xử lý thành công m�
 {"version":1,"round":2,"team":"red","gift_id":"5655","count":1}
 ```
 
-Thông báo phục vụ hiệu ứng và bảng tác động. Quà trùng hoặc bị bỏ qua sẽ không phát thông báo. Payload không chứa mã người xem. Thông báo gửi theo thời gian thực và không phát lại khi kết nối lại. Số quân, sát thương và HP vẫn do snapshot Rust quyết định.
+Thông báo phục vụ hiệu ứng và bảng tác động. Khi tạo lính khổng lồ trong luật v3, gói tin có thêm `giant_kind` để xác định đúng đơn vị. Quà trùng hoặc bị bỏ qua sẽ không phát thông báo. Payload không chứa mã người xem. Thông báo gửi theo thời gian thực và không phát lại khi kết nối lại. Số quân, sát thương và HP vẫn do snapshot Rust quyết định.
 
 ## 6. Chưa có trong v1
 

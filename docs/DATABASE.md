@@ -37,6 +37,11 @@ Một bình luận chọn phe được ghi thành hành động `SelectTeam`; qu
 - Trong replay, áp dụng phiếu ở tick nhận lệnh trước khi tiến sang tick tiếp theo. Luật v2 tái tạo đợt viện binh và thưởng cờ ngay trong engine. Hai kết quả tự sinh này không ghi thành lệnh spawn riêng.
 - Schema hiện tại hỗ trợ trường JSON này. Vòng đang dở tiếp tục dùng `rules_json` đã lưu, kể cả khi còn ở v1. Trận tiếp theo dùng cấu hình mặc định của server tại lúc khởi động.
 
+### Phát lại quà lớn trong luật v3
+
+- Hành động quà `SummonGiant` lưu loại quân và phe trong JSON của `match_commands`. `rules_json.phase_5b` lưu các thông số cần tái tạo thời điểm hết hạn, lấy đà, hồi chiêu và kết quả đòn.
+- Phase 5B dùng schema hiện tại. Engine phát lại các đòn từ lệnh triệu hồi và tick trận. Lệnh đã lưu của vòng v1/v2 vẫn sinh quân thường theo loại quân trong nhật ký.
+
 ## Kiểm tra local
 
 ```bash

@@ -473,6 +473,7 @@ mod tests {
         let rules = Rules {
             version: 1,
             phase_5a: None,
+            phase_5b: None,
             ..rules()
         };
         assert!(rules.validate().is_ok());

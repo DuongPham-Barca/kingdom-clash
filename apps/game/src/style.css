@@ -189,6 +189,9 @@ button { font: inherit; }
 .lane-top { top: 23.8%; left: 15%; }
 .lane-middle { top: 43%; }
 .lane-bottom { top: 59.8%; }
+.stage[data-giant-lanes] .lane-middle,
+.stage[data-giant-lanes] .flag-hud { top: 39%; }
+.stage[data-giant-lanes] .lane-bottom { top: 55.5%; }
 
 .hud-bottom { bottom: 0; padding: 20cqw 5cqw 6cqw; background: linear-gradient(0deg, #080e17f5, #0b1322d6 57%, transparent); }
 .impact { border-top: 1px solid #cfa9647a; padding-top: 2.4cqw; min-height: 24.1cqw; }
@@ -283,8 +286,8 @@ button { font: inherit; }
 .team-controls [data-team='blue'][aria-pressed='true'] { background: #1b4574; border-color: var(--blue); }
 .gift-controls button { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .gift-controls small { display: block; margin-top: 3px; color: #b8c6d9; font-size: 9px; font-weight: 500; }
-.gift-controls [data-gift='demo_hero'] { border-color: #ad8248; background: linear-gradient(136deg, #453325, #273048); }
-.gift-controls [data-gift='demo_hero'] small { color: #ffd98b; }
+.gift-controls [data-gift='demo_hero'], .gift-controls [data-giant] { border-color: #ad8248; background: linear-gradient(136deg, #453325, #273048); }
+.gift-controls [data-gift='demo_hero'] small, .gift-controls [data-giant] small { color: #ffd98b; }
 .gift-art, .gift-symbol { flex: none; width: 34px; height: 34px; }
 .gift-art { background: url('./assets/troops.webp') var(--column) 0 / 400% 200% no-repeat; }
 .gift-art.soldier { --column: 0%; }

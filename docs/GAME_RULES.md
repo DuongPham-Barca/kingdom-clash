@@ -1,6 +1,6 @@
 # KINGDOM CLASH — Luật chơi
 
-**Trạng thái** Bản mô phỏng dùng phiên bản luật 2 cho vòng mới. Các mục 1–5 mô tả luật chung. Server lưu phiên bản và cấu hình theo từng vòng để phát lại đúng luật. `demo_*` là mã hiệu ứng nội bộ. Mock có thêm danh mục ID TikTok dùng để diễn tập offline.
+**Trạng thái** Bản mô phỏng dùng phiên bản luật 3 cho vòng mới. Các mục 1–5 mô tả luật chung. Server lưu phiên bản và cấu hình theo từng vòng để phát lại đúng luật. `demo_*` là mã hiệu ứng nội bộ. Mock có thêm danh mục ID TikTok dùng để diễn tập offline.
 
 ## 1. Trận đấu
 
@@ -21,7 +21,7 @@
 
 - Cú pháp sau khi bỏ khoảng trắng đầu/cuối và chuyển chữ thường: `#red`, `red`, `#do`, `đỏ` → đỏ; `#blue`, `blue`, `#xanh`, `xanh` → xanh.
 - Lần chọn phe hợp lệ đầu tiên khóa người xem vào phe đó cho **vòng hiện tại**. Lặp lại cùng phe trả `already_on_team`; cố đổi phe trả `team_locked`. Cả hai không tạo action mới.
-- Trong vòng v2, bình luận điều quân được xử lý theo mục 6. Bình luận ngoài các lệnh hỗ trợ trả `comment_not_command`. Quà từ người chưa chọn phe trả `team_required`.
+- Từ luật v2, bình luận điều quân được xử lý theo mục 6. Bình luận ngoài các lệnh hỗ trợ trả `comment_not_command`. Quà từ người chưa chọn phe trả `team_required`.
 - Sang vòng mới, lựa chọn phe được xóa; người xem chọn lại. Khóa chống trùng `event_id` vẫn tồn tại qua vòng mới khi có PostgreSQL.
 
 ## 3. Quân và chiến đấu
@@ -63,8 +63,8 @@ ID không có trong bảng trả `unknown_gift`. Một quà hợp lệ có thể
 | Finger Heart | `5487` | 5 | Cung thủ ở Cầu đá |
 | Perfume | `5658` | 20 | Hồi HP căn cứ |
 | Hand Heart | `5660`, `5924` | 100 | Tập kích Trung lộ |
-| Galaxy | `11046` | 1.000 | Thiết giáp lớn ở Bến sông |
-| Lion | `6369` | 29.999 | Một tướng khổng lồ ở Trung lộ |
+| Galaxy | `11046` | 1.000 | V3 gọi Thiết Giáp Khổng Lồ ở Bến Sông |
+| Lion | `6369` | 29.999 | V3 gọi Tướng Khổng Lồ ở Trung Lộ |
 
 ## 5. Thắng thua và ranh giới vòng
 
@@ -72,7 +72,7 @@ ID không có trong bảng trả `unknown_gift`. Một quà hợp lệ có thể
 - Trong 5 giây màn kết quả, sự kiện mới trả `match_finished` và không tác động vòng kế tiếp. `event_id` đã nhận vẫn bị coi là đã dùng.
 - Khi server dùng PostgreSQL, sự kiện và action được commit trước khi đổi trạng thái RAM. Restart phát lại action cùng tick theo thứ tự lưu, bằng đúng bản luật của vòng đó. Tiến độ tự động được checkpoint mỗi 10 tick.
 
-## 6. Điều quân và tranh cờ trong luật v2
+## 6. Điều quân và tranh cờ từ luật v2
 
 - Chọn phe trước, rồi bình luận **cầu**, **giữa** hoặc **sông** để chọn tuyến. Có thể bỏ dấu. Mỗi người có một phiếu cho mỗi lượt và được đổi lựa chọn trước khi chốt.
 - Lượt đầu mở sau 10 giây, chốt sau 25 giây. Các lượt mở cách nhau 30 giây và chỉ được mở nếu kịp chốt trước khi hết giờ. Mỗi phe nhận tối đa hai bộ binh ở tuyến có nhiều phiếu nhất. Khi hòa dương, ưu tiên luân phiên giữa ba tuyến theo số vòng và số lượt.
@@ -80,6 +80,14 @@ ID không có trong bảng trả `unknown_gift`. Một quà hợp lệ có thể
 - Cờ và bình chọn dùng chung trần quân của phe. Cùng tick thì cấp viện binh cờ trước, rồi đến viện binh theo phiếu. Khi trận kết thúc, hủy lượt chưa chốt. Pause giữ số phiếu và tiến độ cờ, đồng thời từ chối phiếu mới.
 - [Đặc tả Phase 5A](PHASE_5A_REINFORCEMENT_VOTE.md) ghi thứ tự xử lý đầy đủ, công thức hòa phiếu và cách nghiệm thu.
 
-## 7. Giới hạn hiện tại
+## 7. Lính khổng lồ trong luật v3
+
+- Galaxy và Lion chỉ nhận ×1 mỗi sự kiện. Mỗi phe có một chỗ dành cho lính khổng lồ và đơn vị này tính vào trần quân chung. Lính bị hạ hoặc hết 400 tick sẽ nhường chỗ. Quà lớn khi pause bị từ chối.
+- Galaxy gọi Thiết Giáp 560 HP ở Bến Sông. Húc Phá Tuyến lấy đà 6 tick, đánh tối đa 2 địch trước mặt ở cùng tuyến, mỗi mục tiêu chịu 55 sát thương. Quân trúng đòn còn sống bị đẩy lùi 30 đơn vị. Hồi đòn 55 tick.
+- Lion gọi Tướng 720 HP ở Trung Lộ. Địa Chấn báo vùng 9 tick rồi gây 70 sát thương cho tối đa 4 quân địch cùng tuyến trong bán kính 80. Hồi đòn 70 tick. Tướng chỉ tính là một quân trong vùng cờ.
+- Vùng cảnh báo được khóa khi bắt đầu lấy đà. Rust xét lại quân trong vùng ở tick tung đòn. Cả hai kỹ năng tác động quân, còn đòn thường áp dụng luật tấn công căn cứ hiện có.
+- Vòng v1/v2 giữ ánh xạ Galaxy → thiết giáp thường, Lion → tướng thường. Hai alias `demo_tank` và `demo_hero` luôn dùng quân thường. Xem [đặc tả và nghiệm thu Phase 5B](PHASE_5B_GIANT_GIFT_UNITS.md) để biết thông số đầy đủ.
+
+## 8. Giới hạn hiện tại
 
 Chưa có doanh thu/giá trị quà, phần thưởng, xếp hạng đóng góp, giới hạn tốc độ gửi sự kiện, cân bằng qua dữ liệu LIVE thực tế hoặc nhiều trận song song. Các chỉ số trên chỉ dùng thử luồng gameplay; mọi thay đổi luật phải tăng version và có đường nâng cấp dữ liệu phát lại trước khi triển khai.

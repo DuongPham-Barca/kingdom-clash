@@ -5,8 +5,19 @@ import troopsUrl from './assets/troops.webp?url';
 
 export type Team = 'red' | 'blue';
 export type Lane = 'top' | 'middle' | 'bottom';
-type Kind = 'soldier' | 'archer' | 'tank' | 'hero';
-type Unit = { id: number; team: Team; lane: Lane; kind: Kind; hp: number; x: number; cooldown: number; ability_cooldown: number };
+export type GiantKind = 'giant_guard' | 'giant_warlord';
+type Kind = 'soldier' | 'archer' | 'tank' | 'hero' | GiantKind;
+type SkillArea = { origin_x: number; min_x: number; max_x: number };
+type Windup = { starts_tick: number; impact_tick: number; area: SkillArea };
+type GiantImpact = {
+  unit_id: number; sequence: number; tick: number; kind: GiantKind;
+  lane: Lane; team: Team; area: SkillArea; hit_count: number;
+};
+type Unit = {
+  id: number; team: Team; lane: Lane; kind: Kind; hp: number; x: number;
+  cooldown: number; ability_cooldown: number;
+  giant?: { max_hp: number; expires_tick: number; windup: Windup | null };
+};
 type Deployment = { lane: Lane; spawned: number };
 type Flag =
   | { status: 'waiting' | 'empty' | 'contested' }
@@ -21,20 +32,21 @@ export type Reinforcements = {
 export type Snapshot = {
   version: number;
   paused: boolean;
-  rules: { max_ticks: number; base_hp: number; phase_5a?: { flag_hold_ticks: number } };
+  rules: { version: number; max_ticks: number; base_hp: number; phase_5a?: { flag_hold_ticks: number } };
   match_state: {
     tick: number; round: number; red_base_hp: number; blue_base_hp: number;
-    units: Unit[]; outcome: Team | 'draw' | null; reinforcements?: Reinforcements;
+    units: Unit[]; outcome: Team | 'draw' | null; reinforcements?: Reinforcements; giant_impacts?: GiantImpact[];
   };
 };
 
 const laneY: Record<Lane, number> = { top: 325, middle: 501, bottom: 658 };
 const accent: Record<Team, number> = { red: 0xff714b, blue: 0x65daff };
-const frames: Record<Kind, number> = { soldier: 0, archer: 1, tank: 2, hero: 3 };
-const sizes: Record<Kind, number> = { soldier: 42, archer: 47, tank: 62, hero: 86 };
-const strides: Record<Kind, number> = { soldier: 1.9, archer: 1.5, tank: 0.9, hero: 1.25 };
-const lunges: Record<Kind, number> = { soldier: 3, archer: -2.5, tank: 3.5, hero: 8 };
+const frames: Record<Kind, number> = { soldier: 0, archer: 1, tank: 2, hero: 3, giant_guard: 2, giant_warlord: 3 };
+const sizes: Record<Kind, number> = { soldier: 42, archer: 47, tank: 62, hero: 86, giant_guard: 104, giant_warlord: 112 };
+const strides: Record<Kind, number> = { soldier: 1.9, archer: 1.5, tank: 0.9, hero: 1.25, giant_guard: 1.25, giant_warlord: 1.5 };
+const lunges: Record<Kind, number> = { soldier: 3, archer: -2.5, tank: 3.5, hero: 8, giant_guard: 6, giant_warlord: 9 };
 const attackDuration = 340;
+const giantImpactDuration = 480;
 const hitDuration = 175;
 const entryDuration = 280;
 const unitX = (x: number) => 43 + x * 0.454;
@@ -61,6 +73,9 @@ export class BattleScene extends Phaser.Scene {
   private shadows!: Phaser.GameObjects.Graphics;
   private effects!: Phaser.GameObjects.Graphics;
   private pending?: Snapshot;
+  private giantFlashes = new Map<number, { impact: GiantImpact; elapsed: number }>();
+  private giantSequences = new Map<number, number>();
+  private elapsedSinceSnapshot = 0;
   private round = 0;
   private tick = 0;
   private running = false;
@@ -101,12 +116,12 @@ export class BattleScene extends Phaser.Scene {
     }
   }
 
-  setSnapshot(snapshot: Snapshot) {
+  setSnapshot(snapshot: Snapshot, playGiantImpacts = false) {
     if (!this.effects) {
       this.pending = snapshot;
       return;
     }
-    const { round, tick, units, outcome } = snapshot.match_state;
+    const { round, tick, units, outcome, giant_impacts } = snapshot.match_state;
     const sameRound = this.round === round;
     const elapsedTicks = sameRound ? tick - this.tick : 0;
     const continuous = sameRound && elapsedTicks >= 0 && elapsedTicks <= 6;
@@ -115,10 +130,20 @@ export class BattleScene extends Phaser.Scene {
     if (!sameRound) {
       for (const { sprite } of this.movers.values()) sprite.destroy();
       this.movers.clear();
+      this.giantSequences.clear();
       this.round = round;
     }
+    if (!continuous || !playGiantImpacts || outcome) this.giantFlashes.clear();
     if (!continuous) this.clearEffects();
+    if (!sameRound || tick !== this.tick || !playGiantImpacts) this.elapsedSinceSnapshot = 0;
     this.tick = tick;
+    for (const impact of giant_impacts ?? []) {
+      if (impact.sequence <= (this.giantSequences.get(impact.unit_id) ?? 0)) continue;
+      this.giantSequences.set(impact.unit_id, impact.sequence);
+      if (animate && playGiantImpacts && !outcome) {
+        this.giantFlashes.set(impact.unit_id, { impact, elapsed: 0 });
+      }
+    }
 
     const active = new Set<number>();
     for (const unit of units) {
@@ -142,9 +167,9 @@ export class BattleScene extends Phaser.Scene {
       const soldier = unit.kind === 'soldier';
       const sprite = this.add.image(unitX(unit.x), footY(unit), soldier ? 'soldier-swing' : 'troops', frame)
         .setOrigin(0.5, soldier ? 0.94 : 1).setDisplaySize(size, size).setFlipX(unit.team === 'blue')
-        .setDepth(footY(unit) + (unit.kind === 'hero' ? 12 : 0));
+        .setDepth(footY(unit) + (unit.giant ? 32 : unit.kind === 'hero' ? 12 : 0));
       this.movers.set(unit.id, {
-        unit, sprite, peakHp: unit.hp, x: unitX(unit.x), stride: 0, phase: unit.id * 1.71,
+        unit, sprite, peakHp: unit.giant?.max_hp ?? unit.hp, x: unitX(unit.x), stride: 0, phase: unit.id * 1.71,
         attack: 0, hit: 0, entry: animate ? entryDuration : 0, pose: 0,
       });
     }
@@ -165,6 +190,7 @@ export class BattleScene extends Phaser.Scene {
     this.fallen = [];
     this.pulses = [];
     this.shots = [];
+    this.giantFlashes.clear();
     for (const cannon of this.cannons.values()) cannon.recoil = 0;
   }
 
@@ -220,7 +246,8 @@ export class BattleScene extends Phaser.Scene {
   update(time: number, delta: number) {
     if (!this.effects) return;
     const reduced = this.motionPreference.matches;
-    if (reduced && (this.fallen.length || this.pulses.length || this.shots.length)) this.clearEffects();
+    if (reduced && (this.fallen.length || this.pulses.length || this.shots.length || this.giantFlashes.size)) this.clearEffects();
+    if (this.running) this.elapsedSinceSnapshot = Math.min(195, this.elapsedSinceSnapshot + delta);
     this.shadows.clear();
     this.effects.clear();
     for (const [team, cannon] of this.cannons) {
@@ -253,19 +280,33 @@ export class BattleScene extends Phaser.Scene {
       const step = reduced ? 0 : Math.sin(mover.phase) * mover.stride;
       const idle = reduced || !this.running ? 0 : Math.sin(time / 400 + unit.id) * (1 - mover.stride);
       const facing = direction(unit.team);
-      const heightScale = 1 + idle * 0.019 - join * 0.15 + attack * 0.025;
-      sprite.setPosition(mover.x + facing * (attack * lunges[unit.kind] - 3.5 * hit), feet - Math.abs(step) * strides[unit.kind]);
-      sprite.setAngle(facing * (step * 2.2 + attack * (soldier ? 2.5 : 8) - hit * 6));
+      const windup = unit.giant?.windup;
+      const charge = windup ? Phaser.Math.Clamp(
+        (this.tick - windup.starts_tick + this.elapsedSinceSnapshot / 100) /
+        (windup.impact_tick - windup.starts_tick), 0, 1,
+      ) : 0;
+      const flash = this.giantFlashes.get(unit.id);
+      const impact = flash ? Math.sin(Math.PI * flash.elapsed / giantImpactDuration) : 0;
+      const guard = unit.kind === 'giant_guard';
+      const windupPose = reduced ? 0 : charge;
+      const specialX = guard ? -8 * windupPose + 23 * impact : 2 * impact;
+      const specialY = guard ? 1.5 * windupPose : -9 * windupPose + 4 * impact;
+      const heightScale = 1 + idle * 0.019 - join * 0.15 + attack * 0.025 + (guard ? -0.06 : 0.07) * windupPose;
+      sprite.setPosition(mover.x + facing * (attack * lunges[unit.kind] - 3.5 * hit + specialX),
+        feet - Math.abs(step) * strides[unit.kind] + specialY);
+      sprite.setAngle(facing * (step * 2.2 + attack * (soldier ? 2.5 : 8) - hit * 6
+        + (guard ? -12 : -10) * windupPose + (guard ? 13 : 25) * impact));
       sprite.setScale(spriteSize / sprite.width * (1 - join * 0.10), spriteSize / sprite.height * heightScale);
       sprite.setAlpha(1 - join * 0.58);
       if (hit > 0.48) sprite.setTint(0xffc497);
       else if (sprite.isTinted) sprite.clearTint();
       if (soldier) this.drawSwordSwing(mover, facing);
 
-      if (unit.kind === 'hero') {
+      if (windup) this.drawGiantWarning(unit, windup.area, charge);
+      if (unit.giant || unit.kind === 'hero') {
         this.shadows.fillStyle(accent[unit.team], 0.14);
         this.shadows.fillEllipse(sprite.x, feet - 2, size * 0.92, 20);
-        this.shadows.lineStyle(2, 0xffdb82, 0.8);
+        this.shadows.lineStyle(unit.giant ? 3 : 2, unit.giant && guard ? accent[unit.team] : 0xffdb82, 0.87);
         this.shadows.strokeEllipse(sprite.x, feet - 2, size * 0.91, 17);
       }
       this.shadows.fillStyle(0x090d15, 0.58);
@@ -273,7 +314,7 @@ export class BattleScene extends Phaser.Scene {
       this.shadows.lineStyle(unit.kind === 'hero' ? 2 : 1, accent[unit.team], 0.74);
       this.shadows.strokeEllipse(sprite.x, feet, size * 0.69, 9);
 
-      if (unit.kind === 'hero' || unit.hp < peakHp) {
+      if (unit.giant || unit.kind === 'hero' || unit.hp < peakHp) {
         const bar = size * 0.5;
         this.effects.fillStyle(0x080b13, 0.9);
         this.effects.fillRoundedRect(sprite.x - bar / 2 - 1, feet + 5, bar + 2, 4, 2);
@@ -295,6 +336,7 @@ export class BattleScene extends Phaser.Scene {
     });
 
     this.drawShots(delta);
+    this.drawGiantImpacts(delta);
 
     this.pulses = this.pulses.filter(pulse => {
       pulse.elapsed += delta;
@@ -312,6 +354,59 @@ export class BattleScene extends Phaser.Scene {
       }
       return true;
     });
+  }
+
+  private drawGiantWarning(unit: Unit, area: SkillArea, charge: number) {
+    const left = unitX(Phaser.Math.Clamp(area.min_x, 0, 1000));
+    const right = unitX(Phaser.Math.Clamp(area.max_x, 0, 1000));
+    const center = (left + right) / 2;
+    const y = laneY[unit.lane] + 12;
+    const color = unit.kind === 'giant_guard' ? accent[unit.team] : 0xffcb74;
+    this.effects.fillStyle(color, 0.36 + charge * 0.24);
+    this.effects.lineStyle(2, 0xfff2c9, 0.9);
+    if (unit.kind === 'giant_guard') {
+      const sign = direction(unit.team);
+      this.effects.fillRoundedRect(left, y - 6, right - left, 12, 4);
+      for (let step = 1; step <= 3; step++) {
+        const x = left + (right - left) * step / 4;
+        this.effects.lineBetween(x - sign * 4, y - 5, x + sign * 3, y);
+        this.effects.lineBetween(x + sign * 3, y, x - sign * 4, y + 5);
+      }
+    } else {
+      this.effects.fillEllipse(center, y, right - left, 24);
+      this.effects.strokeEllipse(center, y, right - left, 24);
+      this.effects.strokeEllipse(center, y, Math.max(6, (right - left) * charge), 10 + charge * 7);
+    }
+  }
+
+  private drawGiantImpacts(delta: number) {
+    for (const [id, flash] of this.giantFlashes) {
+      const { impact, elapsed } = flash;
+      const progress = elapsed / giantImpactDuration;
+      const alpha = (1 - progress) * (impact.hit_count ? 1 : 0.55);
+      const y = laneY[impact.lane] + 4;
+      const { origin_x, min_x, max_x } = impact.area;
+      const origin = unitX(origin_x);
+      const clampX = (x: number) => unitX(Phaser.Math.Clamp(x, 0, 1000));
+      if (impact.kind === 'giant_guard') {
+        const facing = direction(impact.team);
+        const end = clampX(facing > 0 ? max_x : min_x);
+        const head = Phaser.Math.Linear(origin, end, Math.min(1, progress * 2.8));
+        this.effects.lineStyle(5, accent[impact.team], alpha * 0.75);
+        this.effects.lineBetween(origin, y, head, y);
+        this.effects.lineStyle(2, 0xffeed0, alpha);
+        this.effects.lineBetween(head - facing * 9, y - 9, head, y);
+        this.effects.lineBetween(head, y, head - facing * 9, y + 9);
+      } else {
+        const radius = Math.max(5, (clampX(max_x) - clampX(min_x)) * Math.min(1, progress * 2 + 0.18));
+        this.effects.lineStyle(3, 0xffcf79, alpha);
+        this.effects.strokeEllipse(origin, y, radius, 12 + progress * 22);
+        this.effects.lineStyle(1.5, accent[impact.team], alpha);
+        this.effects.strokeEllipse(origin, y, radius * 0.75, 8 + progress * 13);
+      }
+      if (this.running) flash.elapsed += delta;
+      if (flash.elapsed >= giantImpactDuration) this.giantFlashes.delete(id);
+    }
   }
 
   private drawSwordSwing(mover: Mover, facing: number) {

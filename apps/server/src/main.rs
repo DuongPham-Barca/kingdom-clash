@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post},
 };
 use event_gateway::{EVENT_VERSION, EventInput, EventKind, MemoryDeduper};
-use game_core::{GameState, Lane, Rules, Team, VoteError};
+use game_core::{Command, GameState, GiantBlock, Lane, Rules, Team, UnitKind, VoteError};
 use gift_engine::GiftMapping;
 use serde::{Deserialize, Serialize};
 use socketioxide::{SocketIo, extract::SocketRef};
@@ -22,7 +22,7 @@ use persistence::{Database, History, apply_action};
 enum Action {
     SelectTeam { user_id: String, team: Team },
     VoteLane { user_id: String, lane: Lane },
-    Game(game_core::Command),
+    Game(Command),
 }
 
 #[derive(Clone)]
@@ -124,9 +124,11 @@ impl Runtime {
                     input.gift_id.as_deref().unwrap_or(""),
                     input.count,
                     team,
+                    self.rules.version,
                 );
                 let commands = match mapping {
                     GiftMapping::Commands(commands) => commands,
+                    GiftMapping::Giant(kind) => return self.plan_giant(team, kind),
                     GiftMapping::UnknownGift => {
                         return (EventResponse::ignored("unknown_gift"), vec![]);
                     }
@@ -143,6 +145,23 @@ impl Runtime {
                 )
             }
         }
+    }
+
+    fn plan_giant(&self, team: Team, kind: UnitKind) -> (EventResponse, Vec<Action>) {
+        if self.paused {
+            return (EventResponse::ignored("giant_paused"), vec![]);
+        }
+        let reason = match self.match_state.check_giant_slot(team, &self.rules) {
+            Ok(()) => {
+                return (
+                    EventResponse::accepted("gift_applied"),
+                    vec![Action::Game(Command::SummonGiant { team, kind })],
+                );
+            }
+            Err(GiantBlock::TeamCap) => "giant_team_cap",
+            Err(GiantBlock::UnitCap) => "unit_cap_reached",
+        };
+        (EventResponse::ignored(reason), vec![])
     }
 
     fn plan_comment(&self, user_id: &str, comment: &str) -> (EventResponse, Vec<Action>) {
@@ -257,6 +276,8 @@ struct GiftNotice {
     team: Team,
     gift_id: String,
     count: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    giant_kind: Option<UnitKind>,
 }
 
 async fn current(State(state): State<AppState>) -> Json<Snapshot> {
@@ -296,6 +317,7 @@ async fn dev_event(
             team,
             gift_id: gift_id.clone(),
             count: input.count,
+            giant_kind: gift_engine::giant_kind_for_mock_gift(gift_id, runtime.rules.version),
         })
     });
     match runtime.accept_event(input).await {
@@ -587,6 +609,53 @@ mod tests {
         assert_eq!(runtime.match_state.round, 2);
         assert_eq!(runtime.rules, new_rules);
         assert!(runtime.match_state.reinforcements.is_some());
+    }
+
+    #[tokio::test]
+    async fn stored_v2_round_keeps_ordinary_galaxy_and_lion_mappings() {
+        let mut saved_rules = serde_json::to_value(Rules::default()).unwrap();
+        saved_rules["version"] = 2.into();
+        saved_rules.as_object_mut().unwrap().remove("phase_5b");
+        let rules: Rules = serde_json::from_value(saved_rules).unwrap();
+        rules.validate().unwrap();
+        let mut runtime = Runtime::new(rules);
+        runtime
+            .accept_event(input(
+                "choose",
+                "viewer",
+                EventKind::Comment,
+                Some("đỏ"),
+                None,
+            ))
+            .await
+            .unwrap();
+        let mut galaxy = input("galaxy", "viewer", EventKind::Gift, None, Some("11046"));
+        galaxy.count = 2;
+        assert_eq!(
+            runtime.accept_event(galaxy).await.unwrap().reason,
+            "gift_applied"
+        );
+        let lion = input("lion", "viewer", EventKind::Gift, None, Some("6369"));
+        assert_eq!(
+            runtime.accept_event(lion).await.unwrap().reason,
+            "gift_applied"
+        );
+        assert_eq!(
+            runtime
+                .match_state
+                .units
+                .iter()
+                .map(|unit| unit.kind)
+                .collect::<Vec<_>>(),
+            [UnitKind::Tank, UnitKind::Tank, UnitKind::Hero]
+        );
+        assert!(
+            runtime
+                .match_state
+                .units
+                .iter()
+                .all(|unit| unit.giant.is_none())
+        );
     }
 
     #[tokio::test]

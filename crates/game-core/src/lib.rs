@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+mod giants;
 mod reinforcements;
+
+pub use giants::{GiantBlock, GiantRules, SkillImpact};
 pub use reinforcements::{Phase5aRules, Reinforcements, VoteError};
 
 pub const FIELD_WIDTH: i32 = 1000;
@@ -36,12 +39,14 @@ impl Lane {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum UnitKind {
     Soldier,
     Archer,
     Tank,
     Hero,
+    GiantGuard,
+    GiantWarlord,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -62,6 +67,8 @@ pub struct Unit {
     pub x: i32,
     pub cooldown: u32,
     pub ability_cooldown: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub giant: Option<giants::GiantState>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,17 +81,20 @@ pub struct Rules {
     pub max_units_per_team: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase_5a: Option<Phase5aRules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_5b: Option<GiantRules>,
 }
 
 impl Default for Rules {
     fn default() -> Self {
         Self {
-            version: 2,
+            version: 3,
             base_hp: 1000,
             max_ticks: 1800,
             wave_every_ticks: 80,
             max_units_per_team: 150,
             phase_5a: Some(Phase5aRules::default()),
+            phase_5b: Some(GiantRules::default()),
         }
     }
 }
@@ -95,11 +105,18 @@ const fn legacy_rules_version() -> u16 {
 
 impl Rules {
     pub fn validate(&self) -> Result<(), &'static str> {
+        if !(1..=3).contains(&self.version) {
+            return Err("unsupported_rules_version");
+        }
         match (self.version, &self.phase_5a) {
             (1, None) => {}
-            (2, Some(config)) => config.validate()?,
-            (1 | 2, _) => return Err("invalid_phase_5a_config"),
-            _ => return Err("unsupported_rules_version"),
+            (2 | 3, Some(config)) => config.validate()?,
+            _ => return Err("invalid_phase_5a_config"),
+        }
+        match (self.version, &self.phase_5b) {
+            (1 | 2, None) => {}
+            (3, Some(config)) => config.validate()?,
+            _ => return Err("invalid_phase_5b_config"),
         }
         if self.base_hp <= 0 {
             return Err("base_hp_must_be_positive");
@@ -122,6 +139,10 @@ pub enum Command {
         kind: UnitKind,
         count: u8,
     },
+    SummonGiant {
+        team: Team,
+        kind: UnitKind,
+    },
     HealBase {
         team: Team,
         amount: i32,
@@ -143,6 +164,8 @@ pub struct GameState {
     pub outcome: Option<Outcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reinforcements: Option<Reinforcements>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub giant_impacts: Vec<SkillImpact>,
     #[serde(skip_serializing)]
     next_unit_id: u64,
 }
@@ -157,6 +180,7 @@ impl GameState {
             units: Vec::new(),
             outcome: None,
             reinforcements: rules.phase_5a.as_ref().map(|_| Reinforcements::default()),
+            giant_impacts: Vec::new(),
             next_unit_id: 1,
         }
     }
@@ -176,8 +200,15 @@ impl GameState {
                     lane,
                     kind,
                     count,
-                } => {
+                } if kind.giant_lane().is_none() => {
                     for _ in 0..count.min(20) {
+                        self.spawn(team, lane, kind, rules);
+                    }
+                }
+                Command::SummonGiant { team, kind }
+                    if rules.phase_5b.is_some() && self.check_giant_slot(team, rules).is_ok() =>
+                {
+                    if let Some(lane) = kind.giant_lane() {
                         self.spawn(team, lane, kind, rules);
                     }
                 }
@@ -205,6 +236,13 @@ impl GameState {
             return;
         }
         self.tick += 1;
+        self.units.retain(|unit| {
+            unit.giant
+                .as_ref()
+                .is_none_or(|giant| self.tick < giant.expires_tick)
+        });
+        self.giant_impacts
+            .retain(|impact| self.tick - impact.tick < 10);
         if rules.wave_every_ticks > 0 && self.tick % rules.wave_every_ticks == 1 {
             for lane in Lane::ALL {
                 self.spawn(Team::Red, lane, UnitKind::Soldier, rules);
@@ -216,13 +254,25 @@ impl GameState {
             .iter()
             .map(|u| (u.id, u.team, u.lane, u.x, u.hp))
             .collect();
-        let mut hits: Vec<(u64, i32)> = Vec::new();
+        let mut combat = giants::CombatEffects::default();
         let mut base_hits: Vec<(Team, i32)> = Vec::new();
 
         for unit in &mut self.units {
             unit.cooldown = unit.cooldown.saturating_sub(1);
             unit.ability_cooldown = unit.ability_cooldown.saturating_sub(1);
-            let stats = Stats::for_kind(unit.kind);
+            let stats = match rules
+                .phase_5b
+                .as_ref()
+                .and_then(|config| config.profile(unit.kind))
+            {
+                Some(profile) => {
+                    if giants::resolve_skill(unit, profile, &positions, self.tick, &mut combat) {
+                        continue;
+                    }
+                    profile.stats()
+                }
+                None => Stats::for_regular_unit(unit.kind),
+            };
             let target = positions
                 .iter()
                 .filter(|(_, team, lane, _, hp)| {
@@ -234,7 +284,7 @@ impl GameState {
                 && (target_x - unit.x).abs() <= stats.range
             {
                 if unit.cooldown == 0 {
-                    hits.push((*target_id, stats.damage));
+                    combat.hits.push((*target_id, stats.damage));
                     unit.cooldown = stats.attack_every;
                     if unit.kind == UnitKind::Hero && unit.ability_cooldown == 0 {
                         for (id, team, lane, x, hp) in &positions {
@@ -244,7 +294,7 @@ impl GameState {
                                 && (x - unit.x).abs() <= 100
                                 && *id != *target_id
                             {
-                                hits.push((*id, 15));
+                                combat.hits.push((*id, 15));
                             }
                         }
                         unit.ability_cooldown = 50;
@@ -268,11 +318,21 @@ impl GameState {
             }
         }
 
-        for (target_id, damage) in hits {
+        for (target_id, damage) in combat.hits {
             if let Some(unit) = self.units.iter_mut().find(|u| u.id == target_id) {
                 unit.hp = unit.hp.saturating_sub(damage);
             }
         }
+        for (target_id, distance) in combat.pushes {
+            if let Some(unit) = self
+                .units
+                .iter_mut()
+                .find(|u| u.id == target_id && u.hp > 0)
+            {
+                unit.x = unit.x.saturating_add(distance).clamp(0, FIELD_WIDTH);
+            }
+        }
+        self.giant_impacts.extend(combat.impacts);
         for (team, damage) in base_hits {
             let hp = self.base_hp_mut(team);
             *hp = hp.saturating_sub(damage).max(0);
@@ -286,13 +346,28 @@ impl GameState {
         if self.units.iter().filter(|u| u.team == team).count() >= rules.max_units_per_team {
             return false;
         }
-        let stats = Stats::for_kind(kind);
+        let giant = rules.phase_5b.as_ref().and_then(|config| {
+            config.profile(kind).map(|profile| {
+                (
+                    profile.hp,
+                    giants::GiantState::new(
+                        profile.hp,
+                        self.tick.saturating_add(config.lifetime_ticks),
+                    ),
+                )
+            })
+        });
+        let (hp, giant) = match giant {
+            Some((hp, state)) => (hp, Some(state)),
+            None if kind.giant_lane().is_none() => (Stats::for_regular_unit(kind).hp, None),
+            None => return false,
+        };
         self.units.push(Unit {
             id: self.next_unit_id,
             team,
             lane,
             kind,
-            hp: stats.hp,
+            hp,
             x: if team == Team::Red {
                 30
             } else {
@@ -300,6 +375,7 @@ impl GameState {
             },
             cooldown: 0,
             ability_cooldown: 0,
+            giant,
         });
         self.next_unit_id += 1;
         true
@@ -314,6 +390,8 @@ impl GameState {
 
     fn finish_if_needed(&mut self, rules: &Rules) {
         if self.red_base_hp <= 0 || self.blue_base_hp <= 0 || self.tick >= rules.max_ticks {
+            self.units.retain(|unit| unit.giant.is_none());
+            self.giant_impacts.clear();
             self.outcome = Some(match self.red_base_hp.cmp(&self.blue_base_hp) {
                 std::cmp::Ordering::Greater => Outcome::Red,
                 std::cmp::Ordering::Less => Outcome::Blue,
@@ -332,7 +410,7 @@ struct Stats {
 }
 
 impl Stats {
-    fn for_kind(kind: UnitKind) -> Self {
+    fn for_regular_unit(kind: UnitKind) -> Self {
         match kind {
             UnitKind::Soldier => Self {
                 hp: 100,
@@ -362,6 +440,9 @@ impl Stats {
                 range: 48,
                 attack_every: 9,
             },
+            UnitKind::GiantGuard | UnitKind::GiantWarlord => {
+                unreachable!("giants use saved match profiles")
+            }
         }
     }
 }
@@ -486,10 +567,11 @@ mod tests {
     fn rules_version_and_limits_are_validated() {
         let mut rules = Rules::default();
         assert!(rules.validate().is_ok());
-        rules.version = 3;
+        rules.version = 4;
         assert_eq!(rules.validate(), Err("unsupported_rules_version"));
         rules.version = 1;
         rules.phase_5a = None;
+        rules.phase_5b = None;
         rules.max_ticks = 0;
         assert_eq!(rules.validate(), Err("max_ticks_must_be_positive"));
     }
