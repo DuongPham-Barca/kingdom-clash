@@ -110,6 +110,12 @@ ID không có trong bảng trả `unknown_gift`. Một quà hợp lệ có thể
 - Cổng chỉ vỡ một lần mỗi trận. Trong 100 tick bắt đầu từ tick sau khi vỡ, mỗi đòn Cầu Đá trúng căn cứ sau cổng được cộng 25% sát thương, làm tròn xuống theo từng đòn. Phá cổng không trừ HP ngay. Đòn vào quân, kỹ năng đặc biệt và đòn từ các tuyến khác giữ sát thương gốc.
 - Cổng vẫn hiện đã vỡ sau khi hết thưởng. Pause dừng tiến độ và đồng hồ thưởng. Mỗi trận mới đặt lại hai cổng. [Đặc tả Phase 5E](PHASE_5E_STONE_BRIDGE_GATE_BREACH.md) có thông số, ranh giới tick và kịch bản mock.
 
-## 11. Giới hạn hiện tại
+## 11. Đổi cánh từ luật v7
+
+- Mỗi trận mở một lượt phiếu từ lúc còn 1:10 đến trước 0:55. Sau khi chọn phe, mỗi người có một phiếu `đổi cầu` hoặc `đổi sông` và được đổi hướng đến lúc chốt. Hai phe kiểm phiếu riêng. Hòa phiếu hoặc có 0 phiếu thì giữ đội hình.
+- Khi chốt, hướng thắng hiện mũi tên trong 2 giây. Lúc còn 0:53, mỗi phe chuyển tối đa ba bộ binh, cung thủ hoặc thiết giáp thường còn sống ở Trung Lộ trong vùng x = 350–650. Ưu tiên gần x = 500, rồi đến ID thấp hơn. Quân giữ tọa độ, HP và hồi đòn sau combat. Thao tác chỉ đổi tuyến của đơn vị hiện có.
+- Quân tham chiến ở tuyến mới từ tick sau. Pause giữ nguyên đồng hồ. Trận kết thúc hủy lệnh chưa thi hành. Trận mới, kể cả trận đánh lại do hòa, có lượt mới. [Đặc tả Phase 5F](PHASE_5F_FLANK_SWITCH_VOTE.md) có lịch, thứ tự và ca nghiệm thu.
+
+## 12. Giới hạn hiện tại
 
 Chưa có doanh thu/giá trị quà, phần thưởng, xếp hạng đóng góp, giới hạn tốc độ gửi sự kiện, cân bằng qua dữ liệu LIVE thực tế hoặc nhiều trận song song. Các chỉ số trên chỉ dùng thử luồng gameplay; mọi thay đổi luật phải tăng version và có đường nâng cấp dữ liệu phát lại trước khi triển khai.

@@ -496,6 +496,7 @@ mod tests {
         rules.phase_5b = None;
         rules.phase_5d = None;
         rules.phase_5e = None;
+        rules.phase_5f = None;
         let mut state = GameState::new(1, &rules);
         assert!(rules.validate().is_ok());
         let command = Command::SummonGiant {

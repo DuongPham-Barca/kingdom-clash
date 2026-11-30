@@ -220,6 +220,40 @@ button { font: inherit; }
   accent-color: #ffbe67;
 }
 
+.flank-hud {
+  position: absolute;
+  top: 34.1%;
+  inset-inline: 8%;
+  z-index: 3;
+  padding: .62cqw 1.6cqw;
+  border: 1px solid #ba985eaa;
+  border-top: 2px solid #f2cd84;
+  border-radius: .7cqw;
+  background: #0b1423f2;
+  box-shadow: 0 3px 10px #03070fa6;
+  text-align: center;
+  pointer-events: none;
+}
+.flank-hud strong { color: #ffe2a4; font-size: 2.58cqw; line-height: 1.2; display: block; }
+.flank-sides {
+  display: flex;
+  justify-content: center;
+  gap: 2.5cqw;
+  margin-top: .24cqw;
+  line-height: 1.3;
+  font-size: 2.21cqw;
+  font-variant-numeric: tabular-nums;
+}
+.flank-sides span { color: var(--team-color); flex: 0 1 50%; min-width: 0; }
+.lane-flank-vote {
+  padding: .28cqw .8cqw;
+  background: #28445b;
+  color: #d8efff;
+  font-size: 2.16cqw;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
 .cart-hud {
   --cart-color: var(--gold);
   position: absolute;
@@ -413,7 +447,8 @@ button { font: inherit; }
   color: #f8efdc;
 }
 .vote-controls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
-.vote-controls button { text-align: center; }
+.vote-controls button, .flank-controls button { text-align: center; }
+.flank-controls { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 8px; }
 
 .team-controls button { text-align: center; }
 .team-controls [data-team='red'][aria-pressed='true'] { background: #632929; border-color: var(--red); }

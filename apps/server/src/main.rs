@@ -7,7 +7,9 @@ use axum::{
     routing::{get, post},
 };
 use event_gateway::{EVENT_VERSION, EventInput, EventKind, MemoryDeduper};
-use game_core::{Command, GameState, GiantBlock, Lane, Rules, Team, UnitKind, VoteError};
+use game_core::{
+    Command, FlankDirection, GameState, GiantBlock, Lane, Rules, Team, UnitKind, VoteError,
+};
 use gift_engine::GiftMapping;
 use serde::{Deserialize, Serialize};
 use socketioxide::{SocketIo, extract::SocketRef};
@@ -22,8 +24,18 @@ use series::{BreakTimer, RoundTracker, Series, SeriesKey, SeriesView};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 enum Action {
-    SelectTeam { user_id: String, team: Team },
-    VoteLane { user_id: String, lane: Lane },
+    SelectTeam {
+        user_id: String,
+        team: Team,
+    },
+    VoteLane {
+        user_id: String,
+        lane: Lane,
+    },
+    VoteFlank {
+        user_id: String,
+        direction: FlankDirection,
+    },
     Game(Command),
 }
 
@@ -267,10 +279,26 @@ impl Runtime {
             );
         }
 
+        let comment = comment.to_lowercase();
+        if self.rules.phase_5f.is_some() {
+            let mut words = comment.split_whitespace();
+            let direction = match (words.next(), words.next(), words.next()) {
+                (Some("đổi"), Some("cầu"), None) | (Some("doi"), Some("cau"), None) => {
+                    Some(FlankDirection::Top)
+                }
+                (Some("đổi"), Some("sông"), None) | (Some("doi"), Some("song"), None) => {
+                    Some(FlankDirection::Bottom)
+                }
+                _ => None,
+            };
+            if let Some(direction) = direction {
+                return self.plan_flank_vote(user_id, direction);
+            }
+        }
         if self.rules.phase_5a.is_none() {
             return (EventResponse::ignored("comment_not_command"), vec![]);
         }
-        let lane = match comment.trim().to_lowercase().as_str() {
+        let lane = match comment.trim() {
             "cầu" | "cau" => Lane::Top,
             "giữa" | "giua" => Lane::Middle,
             "sông" | "song" => Lane::Bottom,
@@ -292,6 +320,30 @@ impl Runtime {
             ),
             Err(VoteError::Closed) => (EventResponse::ignored("vote_closed"), vec![]),
             Err(VoteError::Unchanged) => (EventResponse::ignored("vote_unchanged"), vec![]),
+        }
+    }
+
+    fn plan_flank_vote(
+        &self,
+        user_id: &str,
+        direction: FlankDirection,
+    ) -> (EventResponse, Vec<Action>) {
+        if !self.teams.contains_key(user_id) {
+            return (EventResponse::ignored("team_required"), vec![]);
+        }
+        if self.paused {
+            return (EventResponse::ignored("flank_vote_paused"), vec![]);
+        }
+        match self.match_state.check_flank_vote(user_id, direction) {
+            Ok(()) => (
+                EventResponse::accepted("flank_vote_recorded"),
+                vec![Action::VoteFlank {
+                    user_id: user_id.into(),
+                    direction,
+                }],
+            ),
+            Err(VoteError::Closed) => (EventResponse::ignored("flank_vote_closed"), vec![]),
+            Err(VoteError::Unchanged) => (EventResponse::ignored("flank_vote_unchanged"), vec![]),
         }
     }
 
@@ -694,11 +746,14 @@ mod tests {
 
     #[tokio::test]
     async fn new_objectives_wait_for_the_next_series() {
-        for saved_version in [4, 5] {
+        for saved_version in [4, 5, 6] {
             let next_rules = Rules::default();
             let mut saved_rules = next_rules.clone();
             saved_rules.version = saved_version;
-            saved_rules.phase_5e = None;
+            saved_rules.phase_5f = None;
+            if saved_version < 6 {
+                saved_rules.phase_5e = None;
+            }
             if saved_version == 4 {
                 saved_rules.phase_5d = None;
             }
@@ -706,7 +761,7 @@ mod tests {
 
             let mut runtime = Runtime::new(next_rules);
             runtime.install_round(None, 1, saved_rules, Some(SeriesKey::first(1)));
-            for expected_version in [saved_version, 6] {
+            for expected_version in [saved_version, 7] {
                 runtime.match_state.blue_base_hp = 0;
                 runtime.advance().await.unwrap();
                 let (_, timer) = runtime.series.as_mut().unwrap().current.as_mut().unwrap();
@@ -719,7 +774,11 @@ mod tests {
                 );
                 assert_eq!(
                     runtime.match_state.stone_bridge.is_some(),
-                    expected_version == 6
+                    expected_version >= 6
+                );
+                assert_eq!(
+                    runtime.match_state.flank_switch.is_some(),
+                    expected_version == 7
                 );
             }
         }
@@ -732,6 +791,7 @@ mod tests {
         saved_rules.as_object_mut().unwrap().remove("phase_5b");
         saved_rules.as_object_mut().unwrap().remove("phase_5d");
         saved_rules.as_object_mut().unwrap().remove("phase_5e");
+        saved_rules.as_object_mut().unwrap().remove("phase_5f");
         let rules: Rules = serde_json::from_value(saved_rules).unwrap();
         rules.validate().unwrap();
         let mut runtime = Runtime::new(rules);

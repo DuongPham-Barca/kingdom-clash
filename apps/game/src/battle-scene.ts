@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import type { FlankDirection, FlankSwitchSnapshot } from './flank-switch';
 import type { SeriesSnapshot } from './series-recap';
 import type { StoneBridgeRules, StoneBridgeSnapshot, StoneGate } from './stone-bridge';
 import { cartResultTicks, type CartRules, type CartSnapshot } from './supply-cart';
@@ -42,6 +43,7 @@ export type Snapshot = {
     units: Unit[]; outcome: Team | 'draw' | null; reinforcements?: Reinforcements; giant_impacts?: GiantImpact[];
     supply_cart?: CartSnapshot;
     stone_bridge?: StoneBridgeSnapshot;
+    flank_switch?: FlankSwitchSnapshot;
   };
 };
 
@@ -62,7 +64,7 @@ const damping = (elapsed: number, speed: number) => 1 - Math.exp(-Math.min(elaps
 
 type Point = { x: number; y: number };
 type Mover = {
-  unit: Unit; sprite: Phaser.GameObjects.Image; peakHp: number; x: number;
+  unit: Unit; sprite: Phaser.GameObjects.Image; peakHp: number; x: number; feet: number;
   stride: number; phase: number; attack: number; hit: number; entry: number; pose: number;
 };
 type Cannon = { anchor: Point; sprite: Phaser.GameObjects.Image; recoil: number };
@@ -84,6 +86,7 @@ export class BattleScene extends Phaser.Scene {
   private elapsedSinceSnapshot = 0;
   private cartView?: { cart: CartSnapshot; rules: CartRules; x: number };
   private gates: StoneGate[] = [];
+  private flankRoutes: { team: Team; target: FlankDirection }[] = [];
   private round = 0;
   private tick = 0;
   private running = false;
@@ -129,7 +132,7 @@ export class BattleScene extends Phaser.Scene {
       this.pending = snapshot;
       return;
     }
-    const { round, tick, units, outcome, giant_impacts } = snapshot.match_state;
+    const { round, tick, units, outcome, giant_impacts, flank_switch } = snapshot.match_state;
     const sameRound = this.round === round;
     const elapsedTicks = sameRound ? tick - this.tick : 0;
     const continuous = sameRound && elapsedTicks >= 0 && elapsedTicks <= 6;
@@ -137,6 +140,11 @@ export class BattleScene extends Phaser.Scene {
     this.running = !snapshot.paused && outcome === null;
     this.observeCart(snapshot, this.running && continuous && animateSnapshot);
     this.observeStoneBridge(snapshot, this.running && animate && animateSnapshot);
+    this.flankRoutes = !outcome && flank_switch?.status === 'announced'
+      ? (['red', 'blue'] as const).flatMap(team => {
+        const target = flank_switch[team].target;
+        return target ? [{ team, target }] : [];
+      }) : [];
     if (!sameRound) {
       for (const { sprite } of this.movers.values()) sprite.destroy();
       this.movers.clear();
@@ -160,10 +168,14 @@ export class BattleScene extends Phaser.Scene {
       active.add(unit.id);
       const mover = this.movers.get(unit.id);
       if (mover) {
+        const changedLane = mover.unit.lane !== unit.lane;
+        if (!animate || !animateSnapshot || !this.running) mover.feet = footY(unit);
         if (!continuous || Math.abs(unitX(unit.x) - mover.x) > 62) {
           mover.x = unitX(unit.x);
           mover.attack = mover.hit = mover.entry = mover.stride = 0;
           mover.sprite.clearTint();
+        } else if (changedLane) {
+          mover.attack = mover.hit = 0;
         } else if (animate) {
           this.observeCombat(mover, unit, elapsedTicks, units);
         }
@@ -179,7 +191,7 @@ export class BattleScene extends Phaser.Scene {
         .setOrigin(0.5, soldier ? 0.94 : 1).setDisplaySize(size, size).setFlipX(unit.team === 'blue')
         .setDepth(footY(unit) + (unit.giant ? 32 : unit.kind === 'hero' ? 12 : 0));
       this.movers.set(unit.id, {
-        unit, sprite, peakHp: unit.giant?.max_hp ?? unit.hp, x: unitX(unit.x), stride: 0, phase: unit.id * 1.71,
+        unit, sprite, peakHp: unit.giant?.max_hp ?? unit.hp, x: unitX(unit.x), feet: footY(unit), stride: 0, phase: unit.id * 1.71,
         attack: 0, hit: 0, entry: animate ? entryDuration : 0, pose: 0,
       });
     }
@@ -217,6 +229,23 @@ export class BattleScene extends Phaser.Scene {
       if (oldGate && oldGate.breached_tick === undefined && gate.breached_tick !== undefined) {
         this.pulse(unitX(gate.owner === 'red' ? 25 : 975), laneY.top - 14, 0xffd99c, true);
       }
+    }
+  }
+
+  private drawFlankRoutes() {
+    for (const { team, target } of this.flankRoutes) {
+      const x = unitX(team === 'red' ? 413 : 587);
+      const sign = target === 'top' ? -1 : 1;
+      const from = laneY.middle + sign * 18;
+      const to = laneY[target] - sign * 27;
+      this.effects.lineStyle(9, 0x090f1b, 0.88);
+      this.effects.lineBetween(x, from, x, to - sign * 7);
+      this.effects.fillStyle(0x090f1b, 0.95);
+      this.effects.fillTriangle(x, to + sign * 3, x - 15, to - sign * 15, x + 15, to - sign * 15);
+      this.effects.lineStyle(4, accent[team], 0.95);
+      this.effects.lineBetween(x, from, x, to - sign * 8);
+      this.effects.fillStyle(accent[team], 1);
+      this.effects.fillTriangle(x, to, x - 10, to - sign * 12, x + 10, to - sign * 12);
     }
   }
 
@@ -371,12 +400,16 @@ export class BattleScene extends Phaser.Scene {
     for (const mover of this.movers.values()) {
       const { sprite, unit, peakHp } = mover;
       const target = unitX(unit.x);
-      const feet = footY(unit);
+      const nextFeet = footY(unit);
+      const verticalGap = nextFeet - mover.feet;
+      const vertical = verticalGap * (reduced || Math.abs(verticalGap) < 0.25 ? 1 : damping(delta, 76));
+      mover.feet += vertical;
+      const feet = mover.feet;
       const movement = (target - mover.x) * (reduced ? 1 : damping(delta, 92));
       mover.x += movement;
-      const moving = this.running && Math.abs(target - mover.x) > 0.38;
+      const moving = this.running && (Math.abs(target - mover.x) > 0.38 || Math.abs(nextFeet - feet) > 0.38);
       mover.stride += ((moving ? 1 : 0) - mover.stride) * damping(delta, 80);
-      mover.phase += Math.abs(movement) * 0.47;
+      mover.phase += Math.hypot(movement, vertical) * 0.47;
       mover.attack = reduced ? 0 : Math.max(0, mover.attack - delta);
       mover.hit = reduced ? 0 : Math.max(0, mover.hit - delta);
       mover.entry = reduced ? 0 : Math.max(0, mover.entry - delta);
@@ -404,6 +437,8 @@ export class BattleScene extends Phaser.Scene {
       const heightScale = 1 + idle * 0.019 - join * 0.15 + attack * 0.025 + (guard ? -0.06 : 0.07) * windupPose;
       sprite.setPosition(mover.x + facing * (attack * lunges[unit.kind] - 3.5 * hit + specialX),
         feet - Math.abs(step) * strides[unit.kind] + specialY);
+      const depth = feet + (unit.giant ? 32 : unit.kind === 'hero' ? 12 : 0);
+      if (sprite.depth !== depth) sprite.setDepth(depth);
       sprite.setAngle(facing * (step * 2.2 + attack * (soldier ? 2.5 : 8) - hit * 6
         + (guard ? -12 : -10) * windupPose + (guard ? 13 : 25) * impact));
       sprite.setScale(spriteSize / sprite.width * (1 - join * 0.10), spriteSize / sprite.height * heightScale);
@@ -464,6 +499,7 @@ export class BattleScene extends Phaser.Scene {
       }
       return true;
     });
+    this.drawFlankRoutes();
     this.drawStoneBridge();
     this.drawSupplyCart(delta);
   }

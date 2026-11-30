@@ -435,6 +435,7 @@ async function runGiants(binary, dbPort) {
     delete legacyRules.phase_5b;
     delete legacyRules.phase_5d;
     delete legacyRules.phase_5e;
+    delete legacyRules.phase_5f;
     if (version === 1) delete legacyRules.phase_5a;
     const rulesJson = JSON.stringify(legacyRules).replaceAll("'", "''");
     updateFixture(`UPDATE matches SET status = 'finished', ended_at = now() WHERE status = 'active';
@@ -707,7 +708,7 @@ async function runStoneBridge(binary, dbPort) {
   });
   const first = waitForSocket('match.snapshot.v1');
   socket.connect();
-  assert.equal((await first).rules.version, 6);
+  assert.ok((await first).rules.phase_5e, 'Luật hiện tại cần hỗ trợ cổng Cầu Đá');
 
   async function restart(prepare) {
     await Promise.all([waitForSocket('disconnect'), stopServer()]);
@@ -822,13 +823,130 @@ async function runStoneBridge(binary, dbPort) {
   console.log('OK: PostgreSQL và Socket.IO khôi phục đúng tiến độ, HP, tick phá cổng và thời gian thưởng sau restart');
 }
 
+async function runFlankSwitch(binary, dbPort) {
+  const address = await startServer(binary, dbPort, '127.0.0.1:0');
+  baseUrl = `http://${address}`;
+  const current = () => request('/api/matches/current');
+  const control = action => request(`/api/admin/${action}`, { admin: true, method: 'POST', status: 204 });
+  const flankOf = ({ match_state }) => match_state.flank_switch;
+  const gateOf = ({ match_state }) => match_state.stone_bridge.gates.find(gate => gate.owner === 'red');
+  const vote = (id, viewer, text) => expectEvent(comment(id, viewer, text), 'accepted', 'flank_vote_recorded');
+  const held = snapshot => flankOf(snapshot).status === 'announced';
+
+  socket = io(baseUrl, {
+    transports: ['websocket'], autoConnect: false, timeout,
+    reconnectionDelay: 100, reconnectionDelayMax: 300, randomizationFactor: 0,
+  });
+  const first = waitForSocket('match.snapshot.v1');
+  socket.connect();
+  assert.equal((await first).rules.version, 7);
+
+  async function restart(prepare) {
+    await Promise.all([waitForSocket('disconnect'), stopServer()]);
+    if (prepare) prepare();
+    const restored = waitForSocket('match.snapshot.v1', () => true, 'khôi phục Đổi cánh');
+    await startServer(binary, dbPort, address);
+    return restored;
+  }
+  const jump = tick => restart(() => setCheckpoint(tick));
+
+  await restart(() => updateFixture(`UPDATE matches SET paused = true,
+    rules_json = rules_json || '{"wave_every_ticks":0}'::jsonb WHERE status = 'active'`));
+  for (const [viewer, team] of [['flank-red-1', 'đỏ'], ['flank-red-2', 'đỏ'], ['flank-blue-1', 'xanh']]) {
+    await expectEvent(comment(viewer + '-team', viewer, team), 'accepted', 'team_selected');
+  }
+  const waiting = await jump(1099);
+  assert.equal(flankOf(waiting).status, 'waiting');
+  assert.deepEqual([flankOf(waiting).opens_tick, flankOf(waiting).closes_tick, flankOf(waiting).moves_tick], [1100, 1250, 1270]);
+  const opened = await jump(1100);
+  assert.equal(flankOf(opened).status, 'open');
+  assert.ok(opened.match_state.reinforcements.vote);
+  await expectEvent(comment('flank-no-team', 'flank-visitor', 'đổi cầu'), 'ignored', 'team_required');
+  await expectEvent(comment('flank-paused', 'flank-red-1', 'đổi sông'), 'ignored', 'flank_vote_paused');
+
+  await control('resume');
+  await vote('flank-red-first', 'flank-red-1', 'đổi sông');
+  await vote('flank-red-second', 'flank-red-2', 'đổi cầu');
+  const redChange = comment('flank-red-change', 'flank-red-2', 'doi song');
+  await expectEvent(redChange, 'accepted', 'flank_vote_recorded');
+  await expectEvent(redChange, 'ignored', 'duplicate_event');
+  await expectEvent(comment('flank-red-repeat', 'flank-red-2', 'đổi sông'), 'ignored', 'flank_vote_unchanged');
+  await vote('flank-blue-vote', 'flank-blue-1', '  ĐỔI    CẦU ');
+  await expectEvent(comment('flank-blue-reinforcement', 'flank-blue-1', 'cầu'), 'accepted', 'vote_recorded');
+  await control('pause');
+  const ballots = await current();
+  const tally = flankOf(ballots);
+  assert.deepEqual([tally.red.top, tally.red.bottom, tally.blue.top, tally.blue.bottom, tally.revision], [0, 2, 1, 0, 4]);
+  assert.equal(ballots.match_state.reinforcements.vote.blue[0], 1);
+  assert.equal(Object.hasOwn(tally, 'ballots'), false);
+  assert.deepEqual(await restart(), ballots, 'Phát lại đúng hai hệ thống phiếu khi đang pause');
+  console.log('OK: hai lượt phiếu độc lập, đổi hướng, chống trùng và khôi phục sau restart');
+
+  const prepared = await jump(1176);
+  assert.deepEqual(prepared.match_state.reinforcements.last_vote.blue, { lane: 'top', spawned: 2 });
+  await expectEvent(gift('flank-red-rose', 'flank-red-1', 4), 'accepted', 'gift_applied');
+  await expectEvent(gift('flank-blue-rose', 'flank-blue-1', 5), 'accepted', 'gift_applied');
+  const middle = (snapshot, team) => snapshot.match_state.units.filter(unit => unit.team === team && unit.lane === 'middle');
+  const troops = await current();
+  assert.deepEqual(['red', 'blue'].map(team => middle(troops, team).length), [4, 5]);
+
+  await jump(1249);
+  const arrows = waitForSocket('match.snapshot.v1', held, 'mũi tên đã chốt hướng');
+  await control('resume');
+  const announced = await arrows;
+  assert.deepEqual([flankOf(announced).red.target, flankOf(announced).blue.target], ['bottom', 'top']);
+  assert.deepEqual(['red', 'blue'].map(team => middle(announced, team).length), [4, 5]);
+  await expectEvent(comment('flank-after-close', 'flank-red-1', 'đổi cầu'), 'ignored', 'flank_vote_closed');
+  await control('pause');
+  const telegraph = await current();
+  assert.ok(held(telegraph), 'Pause cần rơi trong 20 tick báo hướng');
+  assert.deepEqual(await restart(), telegraph, 'Phát lại đúng hướng và thời gian báo trước');
+
+  const before = await jump(1269);
+  assert.ok(held(before));
+  for (const [team, count] of [['red', 4], ['blue', 5]]) {
+    assert.equal(middle(before, team).filter(unit => unit.x >= 350 && unit.x <= 650).length, count);
+  }
+  const moved = waitForSocket('match.snapshot.v1', packet => flankOf(packet).status === 'resolved', 'lính đổi tuyến');
+  await control('resume');
+  const after = await moved;
+  const oldById = new Map(before.match_state.units.map(unit => [unit.id, unit]));
+  assert.equal(after.match_state.units.length, before.match_state.units.length);
+  for (const [team, target, remain] of [['red', 'bottom', 1], ['blue', 'top', 2]]) {
+    const result = flankOf(after)[team].result;
+    const ids = middle(before, team).slice(0, 3).map(unit => unit.id);
+    assert.deepEqual(result, { outcome: 'transferred', tick: 1270, unit_ids: ids });
+    const changed = after.match_state.units.filter(unit =>
+      unit.team === team && oldById.get(unit.id)?.lane !== unit.lane);
+    assert.deepEqual(changed.map(unit => [unit.id, unit.lane]), ids.map(id => [id, target]));
+    assert.equal(middle(after, team).length, remain);
+  }
+  await control('pause');
+  const completed = await current();
+  assert.deepEqual(await restart(), completed, 'Phát lại đúng ID và vị trí, mỗi phe chuyển đúng một lần');
+  console.log('OK: báo hướng hai giây, đúng ba ID Hỏa Quốc sang Bến Sông và ba ID Thủy Quốc lên Cầu Đá');
+
+  const blueIds = flankOf(after).blue.result.unit_ids;
+  await jump(1340);
+  const pressure = waitForSocket('match.snapshot.v1', packet => gateOf(packet).pressure_ticks > 0, 'quân đổi cánh ép cổng');
+  const breach = waitForSocket('match.snapshot.v1', packet => gateOf(packet).status === 'breached', 'quân đổi cánh phá cổng', 15_000);
+  await control('resume');
+  const pressing = await pressure;
+  assert.ok(pressing.match_state.units.some(unit => blueIds.includes(unit.id) && unit.x <= 120));
+  const breached = await breach;
+  assert.equal(gateOf(breached).bonus_ends_tick - gateOf(breached).breached_tick, 100);
+  assert.equal(breached.match_state.supply_cart.status, 'expired');
+  console.log(`OK: lính đổi cánh ép cổng theo luật 5E, cổng vỡ tick ${gateOf(breached).breached_tick}, xe không mở lại`);
+}
+
 try {
   const dbPort = /^127\.0\.0\.1:(\d+)$/.exec(compose('port', 'db', '5432').trim())?.[1];
   assert.ok(dbPort, 'Cần dịch vụ db local. Chạy docker compose up -d --wait db.');
   const binary = buildServer();
   compose('exec', '-T', 'db', 'createdb', '-U', 'kingdom', database);
   databaseCreated = true;
-  if (process.argv.includes('--gate')) await runStoneBridge(binary, dbPort);
+  if (process.argv.includes('--flank')) await runFlankSwitch(binary, dbPort);
+  else if (process.argv.includes('--gate')) await runStoneBridge(binary, dbPort);
   else if (process.argv.includes('--cart')) await runSupplyCart(binary, dbPort);
   else if (process.argv.includes('--series')) await runSeries(binary, dbPort);
   else if (process.argv.includes('--giants')) await runGiants(binary, dbPort);
@@ -840,7 +958,9 @@ try {
   if (databaseCreated) compose('exec', '-T', 'db', 'dropdb', '-U', 'kingdom', database);
 }
 
-if (process.argv.includes('--gate')) {
+if (process.argv.includes('--flank')) {
+  console.log('PASS: Phase 5F — bỏ phiếu đổi cánh và chuyển lính');
+} else if (process.argv.includes('--gate')) {
   console.log('PASS: Phase 5E — phá cổng Cầu Đá và thưởng sát thương');
 } else if (process.argv.includes('--cart')) {
   console.log('PASS: Phase 5D — hộ tống xe tiếp tế ở Bến Sông');

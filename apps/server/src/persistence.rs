@@ -386,6 +386,14 @@ pub fn apply_actions(
                     .record_vote(user_id, team, lane)
                     .map_err(|error| anyhow::anyhow!("invalid stored vote: {error:?}"))?;
             }
+            Action::VoteFlank { user_id, direction } => {
+                let team = *teams
+                    .get(&user_id)
+                    .context("stored flank vote has no team")?;
+                state
+                    .record_flank_vote(user_id, team, direction)
+                    .map_err(|error| anyhow::anyhow!("invalid stored flank vote: {error:?}"))?;
+            }
             Action::Game(command) => effective |= state.apply(rules, &[command]),
         }
     }

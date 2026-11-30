@@ -499,6 +499,7 @@ mod tests {
             version: 4,
             phase_5d: None,
             phase_5e: None,
+            phase_5f: None,
             ..rules()
         };
         assert!(legacy.validate().is_ok());

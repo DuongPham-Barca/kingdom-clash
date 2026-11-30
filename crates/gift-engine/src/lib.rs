@@ -23,7 +23,7 @@ fn mock_gift(gift_id: &str) -> Option<&'static MockGift> {
 }
 
 pub fn giant_kind_for_mock_gift(gift_id: &str, rules_version: u16) -> Option<UnitKind> {
-    if !(3..=6).contains(&rules_version) {
+    if !(3..=7).contains(&rules_version) {
         return None;
     }
     mock_gift(gift_id).and_then(|gift| gift.giant)

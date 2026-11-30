@@ -41,9 +41,9 @@
           </section>
         </header>
 
-        <div class="lane-label lane-top" data-lane="top"><strong>Cầu Đá</strong><span class="lane-count" id="lane-top-count"></span><span class="lane-vote" id="lane-top-vote" hidden></span></div>
+        <div class="lane-label lane-top" data-lane="top"><strong>Cầu Đá</strong><span class="lane-count" id="lane-top-count"></span><span class="lane-vote" id="lane-top-vote" hidden></span><span class="lane-flank-vote" id="lane-top-flank" hidden>đổi cầu</span></div>
         <div class="lane-label lane-middle" data-lane="middle"><strong>Trung Lộ</strong><span class="lane-count" id="lane-middle-count"></span><span class="lane-vote" id="lane-middle-vote" hidden></span></div>
-        <div class="lane-label lane-bottom" data-lane="bottom"><strong>Bến Sông</strong><span class="lane-count" id="lane-bottom-count"></span><span class="lane-vote" id="lane-bottom-vote" hidden></span></div>
+        <div class="lane-label lane-bottom" data-lane="bottom"><strong>Bến Sông</strong><span class="lane-count" id="lane-bottom-count"></span><span class="lane-vote" id="lane-bottom-vote" hidden></span><span class="lane-flank-vote" id="lane-bottom-flank" hidden>đổi sông</span></div>
 
         <div class="gate-hud red" id="gate-red" aria-label="Cổng Hỏa Quốc" hidden>
           <strong class="gate-title" aria-live="polite"></strong>
@@ -60,6 +60,14 @@
           <strong id="cart-status" aria-live="polite"></strong>
           <span id="cart-detail"></span>
         </div>
+
+        <section class="flank-hud" id="flank-hud" aria-label="Đổi cánh" hidden>
+          <strong id="flank-status"></strong>
+          <div class="flank-sides" aria-live="polite">
+            <span class="red" id="flank-red"></span>
+            <span class="blue" id="flank-blue"></span>
+          </div>
+        </section>
 
         <div class="flag-marker" id="flag-marker" aria-hidden="true" hidden></div>
         <div class="flag-hud" id="flag-hud" hidden>
@@ -115,6 +123,9 @@
         </div>
         <div class="vote-controls" role="group" aria-label="Bỏ phiếu điều quân">
           <button data-vote="cầu">Cầu Đá</button><button data-vote="giữa">Trung Lộ</button><button data-vote="sông">Bến Sông</button>
+        </div>
+        <div class="flank-controls" id="flank-controls" role="group" aria-label="Bỏ phiếu đổi cánh" hidden>
+          <button data-vote="đổi cầu">Đổi sang Cầu Đá</button><button data-vote="đổi sông">Đổi sang Bến Sông</button>
         </div>
         <div class="quantity" role="group" aria-label="Số lượng quà mỗi lần gửi">
           <span>Số lượng quà</span>

@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { io } from 'socket.io-client';
 import { BattleScene, type GiantKind, type Lane, type Snapshot, type Team } from './battle-scene';
 import giftCatalog from '../../../config/mock-tiktok-gifts.json';
+import { showFlankSwitch } from './flank-switch';
 import { showSeries } from './series-recap';
 import { showSupplyCart } from './supply-cart';
 import { showStoneBridge } from './stone-bridge';
@@ -151,7 +152,7 @@ function showReinforcements(snapshot: Snapshot, previous?: Snapshot) {
     gate.status === 'pressured' || gate.status === 'warning');
   const votePrompt = siegeActive ? 'Gõ cầu tiếp viện · giữa · sông' : 'Gõ cầu · giữa · sông';
   $('vote-status').textContent = vote
-    ? `${votePrompt}  |  ${snapshot.paused ? 'Tạm dừng' : `Chốt sau ${seconds}s`}`
+    ? `${snapshot.match_state.flank_switch?.status === 'open' ? 'Điều quân · ' : ''}${votePrompt}  |  ${snapshot.paused ? 'Tạm dừng' : `Chốt sau ${seconds}s`}`
     : 'Chờ lượt điều quân';
   const result = reinforcements.last_vote;
   const showResult = !!result && tick - result.tick < 60;
@@ -192,7 +193,7 @@ function showReinforcements(snapshot: Snapshot, previous?: Snapshot) {
 function showSnapshot(snapshot: Snapshot, fromSocket = false) {
   if (snapshot.version !== 1 || (!fromSocket && receivedSocketSnapshot)) return;
   const match = snapshot.match_state;
-  const revision = match.reinforcements?.revision ?? 0;
+  const revision = (match.reinforcements?.revision ?? 0) + (match.flank_switch?.revision ?? 0);
   const firstSocketSnapshot = fromSocket && !receivedSocketSnapshot;
   if (!firstSocketSnapshot && (
     match.round < latestRound ||
@@ -225,6 +226,7 @@ function showSnapshot(snapshot: Snapshot, fromSocket = false) {
   showSeries(snapshot.series, snapshot.paused);
   showSupplyCart(snapshot);
   showStoneBridge(snapshot);
+  showFlankSwitch(snapshot);
   const seconds = Math.max(0, Math.ceil((snapshot.rules.max_ticks - match.tick) / 10));
   $('timer').textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   $('timer').classList.toggle('closing', seconds <= 20);
@@ -276,6 +278,10 @@ const reasons: Record<string, string> = {
   vote_unchanged: 'Bạn đã bỏ phiếu cho tuyến này.',
   vote_closed: 'Lượt điều quân đang đóng.',
   vote_paused: 'Trận đang tạm dừng.',
+  flank_vote_recorded: 'Đã ghi phiếu đổi cánh.',
+  flank_vote_unchanged: 'Bạn đã chọn hướng này.',
+  flank_vote_closed: 'Lượt đổi cánh đang đóng.',
+  flank_vote_paused: 'Lượt đổi cánh đang tạm dừng.',
   invalid_gift_count: 'Quà này chỉ gửi được ×1 mỗi lần.',
   giant_paused: 'Trận đang tạm dừng. Hãy gửi lại khi tiếp tục.',
   giant_team_cap: 'Phe này đã có một lính khổng lồ trên sân.',

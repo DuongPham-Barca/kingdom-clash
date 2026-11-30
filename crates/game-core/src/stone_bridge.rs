@@ -415,6 +415,7 @@ mod tests {
         let v5 = Rules {
             version: 5,
             phase_5e: None,
+            phase_5f: None,
             ..rules()
         };
         assert_eq!(v5.validate(), Ok(()));

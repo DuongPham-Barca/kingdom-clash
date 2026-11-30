@@ -43,6 +43,8 @@ Luật trận từ v2 nhận lệnh tuyến qua `kind=comment` với nội dung 
 
 Từ luật v3, Galaxy và Lion là quà mock triệu hồi lính khổng lồ với `count=1`. Hai quà này trả thêm các lý do bỏ qua `giant_paused`, `giant_team_cap` hoặc `unit_cap_reached`, tùy trạng thái trận. Quà lớn được chấp nhận với `gift_applied` khi đã tạo một quân. Cú pháp đầu vào và khóa chống trùng giữ nguyên.
 
+Từ luật v7, bình luận `đổi cầu/doi cau` và `đổi sông/doi song` dùng lượt Đổi cánh. Server chuẩn hóa chữ thường và khoảng trắng. `flank_vote_recorded` xác nhận phiếu mới hoặc đổi hướng. `flank_vote_closed`, `flank_vote_unchanged` và `flank_vote_paused` lần lượt báo ngoài giờ, lặp cùng hướng và đang pause. `team_required`, `duplicate_event` và `match_finished` dùng chung với luồng hiện có.
+
 ## 3. Chống trùng, thứ tự và ranh giới trận
 
 - Khóa idempotency là `(source, event_id)`. Với PostgreSQL, unique constraint trên `ingested_events` là nguồn sự thật qua restart và nhiều vòng; RAM mode chỉ giữ khóa trong tiến trình.
@@ -98,6 +100,12 @@ Từ luật v6, `rules.phase_5e` chứa `final_ticks`, `zone_width`, `min_attack
 - Mỗi cổng gửi `owner`, `attackers`, `defenders`, `pressure_ticks` và `status`. Số quân lấy từ bước xét sau combat và trước khi cấp quân thưởng. `waiting` chờ mở, `ready` đã mở với tiến độ 0, `pressured` đang ép và `warning` là sắp vỡ.
 - `breached` và `spent` gửi thêm `breached_tick` và `bonus_ends_tick`. Tăng sát thương từ tick sau khi vỡ đến hết `bonus_ends_tick`. Trận đã kết thúc đặt cổng vỡ thành `spent`, cổng chưa vỡ thành `closed`. Mốc đã gửi là thời hạn dự kiến, có thể bị cắt ngắn khi trận kết thúc.
 - HTTP và Socket.IO dùng chung snapshot v1. Client lấy thanh ép và đồng hồ từ trạng thái server, phát hiệu ứng vỡ khi thấy chuyển tiếp trong cùng phiên kết nối và cùng trận.
+
+Từ luật v7, `rules.phase_5f` lưu ba mốc tương đối so với cuối trận (`opens_before_end`, `closes_before_end`, `moves_before_end`), `min_x`, `max_x` và `max_units`. `match_state.flank_switch` được bỏ qua với luật cũ hoặc khi trận quá ngắn để mở lượt.
+
+- Trạng thái Đổi cánh có `opens_tick`, `closes_tick`, `moves_tick`, `revision`, `status` và dữ liệu riêng `red`, `blue`. Các giá trị `status` là `waiting`, `open`, `announced`, `resolved` và `cancelled`.
+- Mỗi phe gửi tổng phiếu `top`, `bottom`, hướng thắng `target` (`top`, `bottom` hoặc `null`) và `result`. Kết quả là `null` khi đang chờ hoặc gồm `tick` và `outcome` (`no_votes`, `tied`, `insufficient`, `transferred`). Kết quả `transferred` kèm `unit_ids` theo thứ tự Rust chọn. Các đơn vị đó giữ ID cũ trong `units` và có tuyến mới từ tick chuyển.
+- Client dùng tổng revision của Điều quân và Đổi cánh để sắp thứ tự snapshot trong cùng tick. Ở kết nối mới, snapshot đầu tiên dựng đúng hướng hoặc kết quả hiện có. Payload công khai dùng tổng phiếu và ID đơn vị, còn phiếu của từng người nằm trong PostgreSQL.
 
 ## 5. Thông báo quà mẫu tới màn phát
 

@@ -49,12 +49,13 @@ Một bình luận chọn phe được ghi thành hành động `SelectTeam`; qu
 - Khởi động lại đọc các lựa chọn phe đã ghi trong loạt trước khi phát lại trận hiện tại. Điểm hỗ trợ dựa vào kết quả áp dụng nhóm lệnh của từng sự kiện, điểm điều quân dựa vào phiếu cuối lúc gửi viện binh. Bản phát lại tính cùng một đường chạy với mock.
 - Khi đang hiện kết quả, `next_round_at_ms` giữ thời điểm mở trận tiếp theo hoặc `recap_remaining_ms` giữ khoảng thời gian đã pause. Pause/resume đổi hai trường cùng giao dịch nhật ký operator. Khi hết giờ chờ, tạo trận kế tiếp và liên kết trận trước trong một giao dịch.
 
-### Xe tiếp tế và cổng Cầu Đá
+### Xe tiếp tế, cổng Cầu Đá và Đổi cánh
 
 - Cấu hình xe nằm trong `rules_json.phase_5d`. Cùng một bước tick dựng lại vị trí xe, phe hộ tống và đợt quân thưởng trong lần chạy trực tiếp hoặc phát lại. Xe không cần bản ghi hoặc migration riêng.
 - Pause/resume lưu tick và HP hiện tại cùng giao dịch với nhật ký operator. Phát lại trận đang pause sẽ đến đúng tick đã dừng, kể cả khi tick đó nằm giữa hai checkpoint định kỳ.
 - Cấu hình cổng nằm trong `rules_json.phase_5e` từ v6. Khi phát lại, Rust dựng tiến độ ép, tick vỡ, cửa sổ thưởng và sát thương theo tick. Cổng không cần bản ghi, lệnh lưu riêng hoặc migration.
-- Loạt đang dở tiếp tục dùng cấu hình đã lưu cho các trận kế tiếp. Loạt mới nhận luật mặc định v6.
+- Từ v7, `rules_json.phase_5f` lưu lịch Đổi cánh và giới hạn chuyển quân. Phiếu hợp lệ ghi action `vote_flank` trong giao dịch sự kiện hiện có. Replay chốt phiếu và đổi tuyến ở cùng tick để dựng lại đúng ID quân chuyển. Dùng các bảng hiện có.
+- Loạt đang dở tiếp tục dùng cấu hình đã lưu cho các trận kế tiếp. Loạt mới nhận luật mặc định v7.
 
 ## Kiểm tra local
 

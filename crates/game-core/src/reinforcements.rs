@@ -491,6 +491,7 @@ mod tests {
             phase_5b: None,
             phase_5d: None,
             phase_5e: None,
+            phase_5f: None,
             ..rules()
         };
         assert!(rules.validate().is_ok());
