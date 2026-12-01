@@ -16,8 +16,12 @@ use socketioxide::{SocketIo, extract::SocketRef};
 use tokio::sync::Mutex;
 use tower_http::cors::CorsLayer;
 
+mod battle_cue;
+mod operator_spawn;
 mod persistence;
 mod series;
+use battle_cue::{BattleCue, BattleCueSnapshot};
+use operator_spawn::SpawnReceipt;
 use persistence::{Database, History, apply_actions};
 use series::{BreakTimer, RoundTracker, Series, SeriesKey, SeriesView};
 
@@ -56,6 +60,9 @@ struct Runtime {
     deduper: MemoryDeduper,
     paused: bool,
     finished_ticks: u32,
+    operator_spawns: HashMap<String, SpawnReceipt>,
+    battle_cue: Option<BattleCue>,
+    cue_sequence: u64,
     database: Option<Database>,
     match_id: Option<i64>,
 }
@@ -72,6 +79,9 @@ impl Runtime {
             deduper: MemoryDeduper::default(),
             paused: false,
             finished_ticks: 0,
+            operator_spawns: HashMap::new(),
+            battle_cue: None,
+            cue_sequence: 0,
             database: None,
             match_id: None,
         }
@@ -99,6 +109,8 @@ impl Runtime {
         self.rules = rules;
         self.match_id = match_id;
         self.finished_ticks = 0;
+        self.operator_spawns.clear();
+        self.battle_cue = None;
         self.paused = false;
     }
 
@@ -107,7 +119,7 @@ impl Runtime {
             .step(&mut self.match_state, &self.teams, &self.rules);
     }
 
-    fn apply_actions(&mut self, actor: &str, actions: Vec<Action>) -> anyhow::Result<()> {
+    fn apply_actions(&mut self, actor: Option<&str>, actions: Vec<Action>) -> anyhow::Result<()> {
         apply_actions(
             &mut self.match_state,
             &mut self.teams,
@@ -201,6 +213,11 @@ impl Runtime {
             rules: self.rules.clone(),
             match_state: self.match_state.clone(),
             series: self.series.as_ref().map(Series::view),
+            battle_cue: self
+                .battle_cue
+                .as_ref()
+                .filter(|_| !self.match_state.is_finished())
+                .and_then(BattleCue::snapshot),
         }
     }
 
@@ -366,7 +383,7 @@ impl Runtime {
         } else if !self.deduper.accept("mock", &input.event_id) {
             return Ok(EventResponse::ignored("duplicate_event"));
         }
-        self.apply_actions(&input.user_id, actions)?;
+        self.apply_actions(Some(&input.user_id), actions)?;
         Ok(response)
     }
 }
@@ -403,6 +420,8 @@ struct Snapshot {
     match_state: GameState,
     #[serde(skip_serializing_if = "Option::is_none")]
     series: Option<SeriesView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    battle_cue: Option<BattleCueSnapshot>,
 }
 
 #[derive(Serialize)]
@@ -664,7 +683,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/admin/overview", get(overview))
         .route("/api/admin/history", get(history))
         .route("/api/admin/pause", post(pause))
-        .route("/api/admin/resume", post(resume));
+        .route("/api/admin/resume", post(resume))
+        .route("/api/admin/spawn", post(operator_spawn::spawn_units))
+        .route("/api/admin/cue", post(battle_cue::show_cue));
     if dev_mode {
         app = app.route("/api/dev/events", post(dev_event));
     }

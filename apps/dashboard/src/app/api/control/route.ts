@@ -13,12 +13,17 @@ export async function POST(request: Request) {
   if (!token) return new Response('KC_ADMIN_TOKEN is missing', { status: 503 });
   const body: unknown = await request.json().catch(() => null);
   const action = typeof body === 'object' && body !== null && 'action' in body ? body.action : null;
-  if (action !== 'pause' && action !== 'resume') return new Response('Invalid action', { status: 400 });
+  if (action !== 'pause' && action !== 'resume' && action !== 'spawn' && action !== 'cue') return new Response('Invalid action', { status: 400 });
+  const command = body && typeof body === 'object' && 'command' in body ? body.command : null;
   try {
     const upstream = await fetch(`${process.env.KC_SERVER_URL || 'http://127.0.0.1:3000'}/api/admin/${action}`, {
-      method: 'POST', headers: { authorization: `Bearer ${token}` }, cache: 'no-store', signal: AbortSignal.timeout(5000),
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: action === 'spawn' || action === 'cue' ? JSON.stringify(command) : undefined,
+      cache: 'no-store', signal: AbortSignal.timeout(5000),
     });
-    return new Response(null, { status: upstream.status });
+    const payload = await upstream.text();
+    return new Response(payload || null, { status: upstream.status, headers: { 'content-type': 'application/json' } });
   } catch {
     return new Response('Rust server unavailable', { status: 503 });
   }

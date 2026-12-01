@@ -107,6 +107,8 @@ Từ luật v7, `rules.phase_5f` lưu ba mốc tương đối so với cuối tr
 - Mỗi phe gửi tổng phiếu `top`, `bottom`, hướng thắng `target` (`top`, `bottom` hoặc `null`) và `result`. Kết quả là `null` khi đang chờ hoặc gồm `tick` và `outcome` (`no_votes`, `tied`, `insufficient`, `transferred`). Kết quả `transferred` kèm `unit_ids` theo thứ tự Rust chọn. Các đơn vị đó giữ ID cũ trong `units` và có tuyến mới từ tick chuyển.
 - Client dùng tổng revision của Điều quân và Đổi cánh để sắp thứ tự snapshot trong cùng tick. Ở kết nối mới, snapshot đầu tiên dựng đúng hướng hoặc kết quả hiện có. Payload công khai dùng tổng phiếu và ID đơn vị, còn phiếu của từng người nằm trong PostgreSQL.
 
+Snapshot có thêm `battle_cue` khi Admin đang phát hiệu lệnh. Trường gồm `id`, `kind`, `team`, `lane` và `remaining_ms`. Client hiện thông báo cùng hiệu ứng theo loại, dùng thời gian còn lại để tắt sau khi hết hạn. Hiệu lệnh mới thay hiệu lệnh cũ. Trường này được bỏ qua khi hết hạn, kết thúc trận hoặc restart Rust.
+
 ## 5. Thông báo quà mẫu tới màn phát
 
 Rust phát `match.gift.v1` trong namespace `/` sau khi xử lý thành công một quà từ nguồn mock. Payload gồm `version`, `round`, `team`, `gift_id` và `count`. Ví dụ:

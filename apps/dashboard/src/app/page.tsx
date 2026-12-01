@@ -1,14 +1,26 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { BattleCues } from './battle-cues';
+import { SpawnForm, laneNames, unitNames, type SpawnReceipt } from './spawn-form';
 
 type MatchState = { round: number; tick: number; red_base_hp: number; blue_base_hp: number; outcome: 'red' | 'blue' | 'draw' | null; units: { team: 'red' | 'blue' }[] };
 type Overview = { snapshot: { paused: boolean; rules: { base_hp: number; max_ticks: number }; match_state: MatchState }; source: { kind: string; status: string }; persistence: string };
 type History = {
   matches: { round: number; status: string; tick: number; red_base_hp: number; blue_base_hp: number; winner: string | null; started_at: string }[];
   events: { id: number; round: number; actor_key: string; kind: string; status: string; reason: string; tick: number; received_at: string }[];
-  operator_actions: { round: number; action: string; tick: number; created_at: string }[];
+  operator_actions: { round: number; action: string; tick: number; created_at: string; details?: SpawnReceipt }[];
 };
+
+function operatorLabel({ action, details }: History['operator_actions'][number]) {
+  if (action === 'spawn' && details) {
+    const { team, kind, lane, count } = details.request;
+    return `Gọi ${details.spawned}/${count} ${unitNames[kind].toLowerCase()} ${team === 'red' ? 'Đỏ' : 'Xanh'} · ${laneNames[lane]}`;
+  }
+  return action === 'pause' ? 'Tạm dừng' : action === 'resume' ? 'Tiếp tục' : 'Gọi lính';
+}
+
+const obsUrl = process.env.NEXT_PUBLIC_KC_OBS_URL || 'http://localhost:5173/?obs=1';
 
 function clock(tick: number, max: number) {
   const seconds = Math.max(0, Math.ceil((max - tick) / 10));
@@ -61,12 +73,14 @@ export default function OperatorPage() {
           <div className="bars"><div style={{ width: `${Math.max(0, Math.min(50, ((match?.red_base_hp ?? 0) / maxHp) * 50))}%` }}/><div style={{ width: `${Math.max(0, Math.min(50, ((match?.blue_base_hp ?? 0) / maxHp) * 50))}%` }}/></div>
           <div className="controls"><button disabled={!match || busy || snapshot?.paused} onClick={() => void control('pause')}>Ⅱ Tạm dừng trận</button><button disabled={!match || busy || !snapshot?.paused} onClick={() => void control('resume')}>▶ Tiếp tục trận</button></div>
         </article>
+        <SpawnForm round={match?.round} enabled={!!match && !match.outcome} onSpawn={refresh} />
+        <BattleCues round={match?.round} enabled={!!match && !match.outcome} />
         <article className="card"><div className="section-head"><div><span className="eyebrow">NHẬT KÝ SỰ KIỆN</span><h2>Sự kiện gần đây</h2></div><span className="muted">{history?.events.length ?? 0} mục</span></div><div className="table-wrap"><table><thead><tr><th>THỜI GIAN</th><th>VÒNG</th><th>NGUỒN</th><th>NGƯỜI GỬI</th><th>KẾT QUẢ</th></tr></thead><tbody>{history?.events.map(event => <tr key={event.id}><td>{new Date(event.received_at).toLocaleTimeString('vi-VN')}</td><td>#{event.round}</td><td>{event.kind === 'gift' ? 'Quà mô phỏng' : 'Bình luận'}</td><td>{event.actor_key}</td><td><span className={event.status === 'accepted' ? 'accepted' : 'muted'}>{event.reason}</span></td></tr>)}{!history?.events.length && <tr><td colSpan={5} className="empty">Chưa có sự kiện được ghi nhận.</td></tr>}</tbody></table></div></article>
         <article className="card"><div className="section-head"><div><span className="eyebrow">LỊCH SỬ</span><h2>Các vòng gần đây</h2></div></div><div className="table-wrap"><table><thead><tr><th>VÒNG</th><th>TRẠNG THÁI</th><th>HỎA QUỐC</th><th>THỦY QUỐC</th><th>KẾT QUẢ</th></tr></thead><tbody>{history?.matches.map(item => <tr key={item.round}><td>#{item.round}</td><td>{item.status === 'active' ? 'Đang diễn ra' : 'Đã kết thúc'}</td><td>{item.red_base_hp} HP</td><td>{item.blue_base_hp} HP</td><td>{item.winner === 'red' ? 'Hỏa Quốc' : item.winner === 'blue' ? 'Thủy Quốc' : item.winner === 'draw' ? 'Hòa' : '—'}</td></tr>)}{!history?.matches.length && <tr><td colSpan={5} className="empty">Chưa có lịch sử trận.</td></tr>}</tbody></table></div></article>
       </section>
       <aside className="side-column"><article className="card"><span className="eyebrow">TRẠNG THÁI HỆ THỐNG</span><h2>Nguồn sự kiện</h2><dl><div><dt>Loại</dt><dd>Mock simulator</dd></div><div><dt>Lưu trữ</dt><dd>{overview?.persistence ?? '—'}</dd></div><div><dt>Quân Hỏa Quốc</dt><dd>{match?.units.filter(u => u.team === 'red').length ?? '—'}</dd></div><div><dt>Quân Thủy Quốc</dt><dd>{match?.units.filter(u => u.team === 'blue').length ?? '—'}</dd></div></dl></article>
-        <article className="card"><span className="eyebrow">MÀN HÌNH PHÁT</span><h2>OBS Preview</h2><div className="preview"><iframe title="Kingdom Clash OBS preview" src="http://localhost:5173/?obs=1" /></div><p className="muted helper">Để phát, mở màn hình game tại localhost:5173/?obs=1 trong OBS Browser Source.</p></article>
-        <article className="card"><span className="eyebrow">NHẬT KÝ ĐIỀU KHIỂN</span><h2>Thao tác gần đây</h2><ul className="action-list">{history?.operator_actions.map((action, index) => <li key={`${action.created_at}-${index}`}><strong>{action.action === 'pause' ? 'Tạm dừng' : 'Tiếp tục'}</strong><span>Vòng {action.round} · tick {action.tick}</span></li>)}{!history?.operator_actions.length && <li className="muted">Chưa có thao tác.</li>}</ul></article>
+        <article className="card"><span className="eyebrow">MÀN HÌNH PHÁT</span><h2>OBS Preview</h2><div className="preview"><iframe title="Kingdom Clash OBS preview" src={obsUrl} /></div><p className="muted helper">Mở <a href={obsUrl}>màn hình game</a> để xem riêng hoặc dùng làm Browser Source trong OBS.</p></article>
+        <article className="card"><span className="eyebrow">NHẬT KÝ ĐIỀU KHIỂN</span><h2>Thao tác gần đây</h2><ul className="action-list">{history?.operator_actions.map((action, index) => <li key={`${action.created_at}-${index}`}><strong>{operatorLabel(action)}</strong><span>Vòng {action.round} · tick {action.tick}</span></li>)}{!history?.operator_actions.length && <li className="muted">Chưa có thao tác.</li>}</ul></article>
       </aside>
     </div>
   </main>;

@@ -1,4 +1,6 @@
 import Phaser from 'phaser';
+import type { BattleCue } from './battle-cue';
+import type { BattleFocus } from './battle-focus';
 import type { FlankDirection, FlankSwitchSnapshot } from './flank-switch';
 import type { SeriesSnapshot } from './series-recap';
 import type { StoneBridgeRules, StoneBridgeSnapshot, StoneGate } from './stone-bridge';
@@ -36,6 +38,7 @@ export type Reinforcements = {
 export type Snapshot = {
   version: number;
   paused: boolean;
+  battle_cue?: BattleCue;
   series?: SeriesSnapshot;
   rules: { version: number; max_ticks: number; base_hp: number; phase_5a?: { flag_hold_ticks: number }; phase_5d?: CartRules; phase_5e?: StoneBridgeRules };
   match_state: {
@@ -53,6 +56,7 @@ const frames: Record<Kind, number> = { soldier: 0, archer: 1, tank: 2, hero: 3, 
 const sizes: Record<Kind, number> = { soldier: 42, archer: 47, tank: 62, hero: 86, giant_guard: 104, giant_warlord: 112 };
 const strides: Record<Kind, number> = { soldier: 1.9, archer: 1.5, tank: 0.9, hero: 1.25, giant_guard: 1.25, giant_warlord: 1.5 };
 const lunges: Record<Kind, number> = { soldier: 3, archer: -2.5, tank: 3.5, hero: 8, giant_guard: 6, giant_warlord: 9 };
+const gateCrack = [[0, -11], [-4, -7], [2, -4], [-3, 1], [4, 6], [1, 11]] as const;
 const attackDuration = 340;
 const giantImpactDuration = 480;
 const hitDuration = 175;
@@ -81,6 +85,9 @@ export class BattleScene extends Phaser.Scene {
   private shadows!: Phaser.GameObjects.Graphics;
   private effects!: Phaser.GameObjects.Graphics;
   private pending?: Snapshot;
+  private focus?: BattleFocus;
+  private battleCue?: { cue: BattleCue; expiresAt: number };
+  private gateHoldTicks = 0;
   private giantFlashes = new Map<number, { impact: GiantImpact; elapsed: number }>();
   private giantSequences = new Map<number, number>();
   private elapsedSinceSnapshot = 0;
@@ -105,7 +112,7 @@ export class BattleScene extends Phaser.Scene {
     this.shadows = this.add.graphics().setDepth(1);
     this.effects = this.add.graphics().setDepth(900);
     if (this.pending) {
-      this.setSnapshot(this.pending);
+      this.setSnapshot(this.pending, false, this.focus);
       this.pending = undefined;
     }
   }
@@ -127,7 +134,8 @@ export class BattleScene extends Phaser.Scene {
     }
   }
 
-  setSnapshot(snapshot: Snapshot, animateSnapshot = false) {
+  setSnapshot(snapshot: Snapshot, animateSnapshot = false, focus?: BattleFocus) {
+    this.focus = focus;
     if (!this.effects) {
       this.pending = snapshot;
       return;
@@ -138,6 +146,8 @@ export class BattleScene extends Phaser.Scene {
     const continuous = sameRound && elapsedTicks >= 0 && elapsedTicks <= 6;
     const animate = continuous && !this.motionPreference.matches;
     this.running = !snapshot.paused && outcome === null;
+    const cue = snapshot.battle_cue;
+    this.battleCue = cue && !outcome ? { cue, expiresAt: performance.now() + cue.remaining_ms } : undefined;
     this.observeCart(snapshot, this.running && continuous && animateSnapshot);
     this.observeStoneBridge(snapshot, this.running && animate && animateSnapshot);
     this.flankRoutes = !outcome && flank_switch?.status === 'announced'
@@ -223,10 +233,12 @@ export class BattleScene extends Phaser.Scene {
     const { stone_bridge: bridge, outcome } = snapshot.match_state;
     const previous = this.gates;
     this.gates = outcome ? [] : bridge?.gates.filter(gate => gate.status !== 'waiting') ?? [];
-    if (!animate) return;
+    this.gateHoldTicks = snapshot.rules.phase_5e?.hold_ticks ?? 0;
+    const focus = this.focus;
+    if (!animate || focus?.kind !== 'gate-bonus') return;
     for (const gate of this.gates) {
       const oldGate = previous.find(old => old.owner === gate.owner);
-      if (oldGate && oldGate.breached_tick === undefined && gate.breached_tick !== undefined) {
+      if (gate.owner === focus.owner && oldGate && oldGate.breached_tick === undefined && gate.breached_tick !== undefined) {
         this.pulse(unitX(gate.owner === 'red' ? 25 : 975), laneY.top - 14, 0xffd99c, true);
       }
     }
@@ -238,38 +250,109 @@ export class BattleScene extends Phaser.Scene {
       const sign = target === 'top' ? -1 : 1;
       const from = laneY.middle + sign * 18;
       const to = laneY[target] - sign * 27;
+      const featured = this.focus?.kind === 'flank';
+      if (featured) {
+        this.effects.lineStyle(16, accent[team], .24);
+        this.effects.lineBetween(x, from, x, to - sign * 7);
+      }
       this.effects.lineStyle(9, 0x090f1b, 0.88);
       this.effects.lineBetween(x, from, x, to - sign * 7);
       this.effects.fillStyle(0x090f1b, 0.95);
       this.effects.fillTriangle(x, to + sign * 3, x - 15, to - sign * 15, x + 15, to - sign * 15);
-      this.effects.lineStyle(4, accent[team], 0.95);
+      this.effects.lineStyle(4, accent[team], featured ? .95 : .63);
       this.effects.lineBetween(x, from, x, to - sign * 8);
-      this.effects.fillStyle(accent[team], 1);
+      this.effects.fillStyle(accent[team], featured ? 1 : .68);
       this.effects.fillTriangle(x, to, x - 10, to - sign * 12, x + 10, to - sign * 12);
     }
+  }
+
+  private drawBattleCue(time: number, reduced: boolean) {
+    const active = this.battleCue;
+    if (!active || active.expiresAt <= performance.now()) return;
+    const { lane, team, kind } = active.cue;
+    const board = this.shadows;
+    const y = laneY[lane] + 18;
+    const color = accent[team];
+    const facing = direction(team);
+    const center = unitX(kind === 'mark_lane' ? 500 : team === 'red' ? 345 : 655);
+    const alpha = reduced ? .8 : .72 + Math.sin(time / 230) * .12;
+    board.fillStyle(color, .22);
+    board.fillEllipse(center, y, kind === 'mark_lane' ? 210 : 142, 36);
+    board.lineStyle(2.5, color, alpha);
+
+    if (kind === 'mark_lane') {
+      for (const side of [-1, 1]) {
+        const edge = center + side * 100;
+        board.lineBetween(edge, y - 14, edge, y + 14);
+        board.lineBetween(edge, y - 14, edge - side * 16, y - 14);
+        board.lineBetween(edge, y + 14, edge - side * 16, y + 14);
+      }
+      return;
+    }
+
+    if (kind === 'charge') {
+      const slide = reduced ? 0 : (time % 2200) / 110;
+      for (let index = -1; index <= 1; index++) {
+        const x = center + facing * (index * 29 + slide);
+        board.lineBetween(x - facing * 13, y - 10, x, y);
+        board.lineBetween(x, y, x - facing * 13, y + 10);
+      }
+      return;
+    }
+
+    board.fillStyle(color, alpha);
+    for (let index = 0; index < 7; index++) {
+      const x = center + (index - 3) * 18;
+      const rise = reduced ? 8 : (time / 47 + index * 3) % 19;
+      board.fillCircle(x, y + 8 - rise, index % 2 ? 2.4 : 3.2);
+    }
+  }
+
+  private drawGateCrack(x: number, y: number, progress: number, featured: boolean) {
+    this.effects.lineStyle(featured ? 2.5 : 1.6, featured ? 0xffdd96 : 0xffbc71, .64 + .36 * progress);
+    const segments = progress * (gateCrack.length - 1);
+    for (let i = 0; i < Math.ceil(segments); i++) {
+      const [fromX, fromY] = gateCrack[i];
+      const [toX, toY] = gateCrack[i + 1];
+      const cut = Math.min(1, segments - i);
+      this.effects.lineBetween(x + fromX, y + fromY, x + fromX + (toX - fromX) * cut, y + fromY + (toY - fromY) * cut);
+    }
+    if (progress >= .6) this.effects.lineBetween(x - 3, y + 1, x - 10, y + 5);
   }
 
   private drawStoneBridge() {
     for (const gate of this.gates) {
       const x = unitX(gate.owner === 'red' ? 25 : 975);
       const y = laneY.top + 18;
+      const featured = !!(this.focus && 'owner' in this.focus && this.focus.owner === gate.owner);
       const broken = gate.breached_tick !== undefined;
-      const hot = gate.status === 'warning' || gate.status === 'breached';
-      const color = hot ? 0xffc57b : accent[gate.owner];
-      this.effects.fillStyle(0x080c14, 0.88);
-      this.effects.fillRoundedRect(x - 12, y - 8, 24, 16, 3);
-      this.effects.lineStyle(hot ? 2 : 1, color, gate.status === 'spent' ? 0.62 : 0.95);
-      this.effects.strokeRoundedRect(x - 12, y - 8, 24, 16, 3);
+      const progress = !broken && this.gateHoldTicks ? Math.min(1, gate.pressure_ticks / this.gateHoldTicks) : 0;
+      const color = featured ? 0xffc47a : accent[gate.owner];
+
+      if (featured) {
+        this.effects.fillStyle(color, .16 + progress * .1);
+        this.effects.fillEllipse(x, y + 6, 64, 29);
+      }
+      this.effects.fillStyle(0x101624, .92);
+      this.effects.fillRoundedRect(x - 18, y - 13, 36, 26, 4);
+      this.effects.lineStyle(featured ? 2 : 1, color, featured ? 1 : .58);
+
       if (broken) {
-        this.effects.beginPath();
-        this.effects.moveTo(x - 5, y - 4);
-        this.effects.lineTo(x + 1, y - 1);
-        this.effects.lineTo(x - 2, y + 2);
-        this.effects.lineTo(x + 6, y + 4);
-        this.effects.strokePath();
+        this.effects.fillStyle(0x566173, .95);
+        for (const sign of [-1, 1]) {
+          const edge = x + sign * 15;
+          const points = [
+            { x: edge, y: y - 9 }, { x: x + sign * 6, y: y - 8 }, { x: x + sign * 3, y: y - 2 },
+            { x: x + sign * 9, y: y + 1 }, { x: x + sign * 4, y: y + 8 }, { x: edge, y: y + 10 },
+          ];
+          this.effects.fillPoints(points, true);
+          this.effects.strokePoints(points, true);
+        }
       } else {
-        this.effects.strokeRoundedRect(x - 5, y - 4, 10, 9, 3);
-        this.effects.lineBetween(x, y - 3, x, y + 4);
+        this.effects.strokeRoundedRect(x - 16, y - 12, 32, 24, 4);
+        this.effects.lineBetween(x - 8, y - 8, x - 8, y + 9);
+        this.effects.lineBetween(x + 8, y - 8, x + 8, y + 9);
+        if (progress > 0) this.drawGateCrack(x, y, progress, featured);
       }
     }
   }
@@ -389,6 +472,7 @@ export class BattleScene extends Phaser.Scene {
     if (this.running) this.elapsedSinceSnapshot = Math.min(195, this.elapsedSinceSnapshot + delta);
     this.shadows.clear();
     this.effects.clear();
+    this.drawBattleCue(time, reduced);
     for (const [team, cannon] of this.cannons) {
       const { anchor, sprite } = cannon;
       cannon.recoil = Math.max(0, cannon.recoil - delta);
@@ -405,6 +489,11 @@ export class BattleScene extends Phaser.Scene {
       const vertical = verticalGap * (reduced || Math.abs(verticalGap) < 0.25 ? 1 : damping(delta, 76));
       mover.feet += vertical;
       const feet = mover.feet;
+      if (this.focus?.kind === 'flank' && !reduced && this.running && Math.abs(verticalGap) > 5) {
+        const wake = Math.min(28, Math.abs(verticalGap) * .45);
+        this.shadows.lineStyle(5, accent[unit.team], .42);
+        this.shadows.lineBetween(mover.x, feet, mover.x, feet - Math.sign(verticalGap) * wake);
+      }
       const movement = (target - mover.x) * (reduced ? 1 : damping(delta, 92));
       mover.x += movement;
       const moving = this.running && (Math.abs(target - mover.x) > 0.38 || Math.abs(nextFeet - feet) > 0.38);

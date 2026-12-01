@@ -8,8 +8,8 @@
 | --- | --- | --- |
 | `matches` | Số vòng, trạng thái, tick đã ghi, HP căn cứ, người thắng, thời gian, `rules_json`, `paused` | Chỉ một trận `active`; mỗi vòng có một bản luật cố định và `rules_json.version`. |
 | `ingested_events` | ID sự kiện nguồn, người gửi, loại, payload, trạng thái, lý do, tick nhận | `UNIQUE(source, source_event_key)` chống áp dụng lại kể cả sau restart hoặc qua vòng mới. |
-| `match_commands` | Hành động chọn phe hoặc lệnh game, tick và thứ tự | Cùng transaction với sự kiện nguồn; `UNIQUE(source_event_id, action_no)`. |
-| `operator_actions` | Lệnh `pause`/`resume`, vòng, tick và thời gian | Ghi cùng transaction với `matches.paused`. |
+| `match_commands` | Hành động chọn phe hoặc lệnh game, tick và thứ tự | Tham chiếu đúng một sự kiện nguồn hoặc thao tác operator. Thứ tự action duy nhất theo nguồn. |
+| `operator_actions` | Lệnh `pause`, `resume`, `spawn`, vòng, tick và thời gian | Điều khiển đồng hồ lưu cùng `matches.paused`. Lệnh `spawn` mang mã yêu cầu duy nhất và phiếu xác nhận. |
 
 ID quà trong bản hiện tại là `demo_*`. Database này **không phải** sổ đối soát doanh thu hoặc quà thật từ TikTok.
 
@@ -21,6 +21,8 @@ ID quà trong bản hiện tại là `demo_*`. Database này **không phải** s
 4. Vòng trận ghi tick/HP mỗi 10 tick (khoảng 1 giây) và ghi kết quả ngay khi kết thúc. Khi ghi tiến độ lỗi, vòng trận tạm dừng để không chạy tiếp với trạng thái chưa được lưu.
 
 Một bình luận chọn phe được ghi thành hành động `SelectTeam`; quà được ghi thành `Game(Command)`. Vì vậy phe người xem cũng khôi phục được trước khi phát lại quà của họ.
+
+Migration `0006_operator_spawn.sql` cho phép lệnh gọi lính tham chiếu `operator_actions`. Lệnh đã ghi được phát lại theo cùng thứ tự `(tick_no, id)` với quà mẫu. Gọi lính khi đội hình đầy chỉ ghi phiếu xác nhận có `spawned: 0`.
 
 ## Khởi động lại
 

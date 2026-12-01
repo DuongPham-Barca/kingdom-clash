@@ -823,7 +823,7 @@ async function runStoneBridge(binary, dbPort) {
   console.log('OK: PostgreSQL và Socket.IO khôi phục đúng tiến độ, HP, tick phá cổng và thời gian thưởng sau restart');
 }
 
-async function runFlankSwitch(binary, dbPort) {
+async function runFlankSwitch(binary, dbPort, defended = false) {
   const address = await startServer(binary, dbPort, '127.0.0.1:0');
   baseUrl = `http://${address}`;
   const current = () => request('/api/matches/current');
@@ -851,7 +851,7 @@ async function runFlankSwitch(binary, dbPort) {
   const jump = tick => restart(() => setCheckpoint(tick));
 
   await restart(() => updateFixture(`UPDATE matches SET paused = true,
-    rules_json = rules_json || '{"wave_every_ticks":0}'::jsonb WHERE status = 'active'`));
+    rules_json = rules_json || '{"wave_every_ticks":0,"base_hp":2000}'::jsonb WHERE status = 'active'`));
   for (const [viewer, team] of [['flank-red-1', 'đỏ'], ['flank-red-2', 'đỏ'], ['flank-blue-1', 'xanh']]) {
     await expectEvent(comment(viewer + '-team', viewer, team), 'accepted', 'team_selected');
   }
@@ -928,15 +928,142 @@ async function runFlankSwitch(binary, dbPort) {
 
   const blueIds = flankOf(after).blue.result.unit_ids;
   await jump(1340);
-  const pressure = waitForSocket('match.snapshot.v1', packet => gateOf(packet).pressure_ticks > 0, 'quân đổi cánh ép cổng');
-  const breach = waitForSocket('match.snapshot.v1', packet => gateOf(packet).status === 'breached', 'quân đổi cánh phá cổng', 15_000);
+  const pressure = waitForSocket('match.snapshot.v1', packet =>
+    gateOf(packet).pressure_ticks >= (defended ? 12 : 1), 'quân đổi cánh ép cổng');
   await control('resume');
   const pressing = await pressure;
   assert.ok(pressing.match_state.units.some(unit => blueIds.includes(unit.id) && unit.x <= 120));
-  const breached = await breach;
+
+  if (defended) {
+    await control('pause');
+    await expectEvent(gift('flank-finger-heart-defense', 'flank-red-1', 6, '5487'), 'accepted', 'gift_applied');
+    const held = waitForSocket('match.snapshot.v1', packet => {
+      const gate = gateOf(packet);
+      return gate.status === 'ready' && gate.attackers >= 3 && gate.defenders >= gate.attackers;
+    }, 'quân thủ chặn đợt ép');
+    await control('resume');
+    const heldGate = await held;
+    assert.equal(gateOf(heldGate).pressure_ticks, 0);
+    assert.equal(gateOf(heldGate).bonus_ends_tick, undefined);
+    await control('pause');
+    const later = await jump(heldGate.match_state.tick + 45);
+    assert.equal(gateOf(later).breached_tick, undefined);
+    assert.equal(gateOf(later).bonus_ends_tick, undefined);
+    console.log('PASS: Hỏa Quốc chặn đợt ép, thanh về 0 và cổng nguyên sau hơn bốn giây');
+    return;
+  }
+
+  const breached = await waitForSocket('match.snapshot.v1',
+    packet => gateOf(packet).status === 'breached', 'quân đổi cánh phá cổng', 15_000);
   assert.equal(gateOf(breached).bonus_ends_tick - gateOf(breached).breached_tick, 100);
   assert.equal(breached.match_state.supply_cart.status, 'expired');
-  console.log(`OK: lính đổi cánh ép cổng theo luật 5E, cổng vỡ tick ${gateOf(breached).breached_tick}, xe không mở lại`);
+  await control('pause');
+  const expired = await jump(gateOf(breached).bonus_ends_tick + 1);
+  assert.equal(gateOf(expired).status, 'spent');
+  console.log(`OK: lính đổi cánh phá cổng tick ${gateOf(breached).breached_tick}, hết đủ 100 tick thưởng, xe không mở lại`);
+}
+
+async function runOperatorSpawn(binary, dbPort) {
+  const address = await startServer(binary, dbPort, '127.0.0.1:0');
+  baseUrl = `http://${address}`;
+  await stopServer();
+  updateFixture(`UPDATE matches SET paused = true,
+    rules_json = rules_json || '{"wave_every_ticks":0,"max_units_per_team":4}'::jsonb
+    WHERE status = 'active'`);
+  await startServer(binary, dbPort, address);
+  const current = () => request('/api/matches/current');
+  const { match_state: { round } } = await current();
+  const send = (body, status = 200, admin = true) => request('/api/admin/spawn', {
+    admin, method: 'POST', body, status,
+  });
+  const red = { request_id: 'operator-red', round, team: 'red', lane: 'top', kind: 'archer', count: 2 };
+  const blue = { request_id: 'operator-blue', round, team: 'blue', lane: 'bottom', kind: 'tank', count: 3 };
+
+  assert.deepEqual(await send(red, 401, false), { error: 'unauthorized' });
+  assert.deepEqual(await send({ ...red, count: 21 }, 400), { error: 'invalid_spawn' });
+  assert.deepEqual(await send({ ...red, kind: 'giant_guard' }, 400), { error: 'invalid_spawn' });
+  assert.deepEqual(await send({ ...red, round: round + 1 }, 409), { error: 'round_changed' });
+
+  const [first, retry] = await Promise.all([send(red), send(red)]);
+  assert.deepEqual(first, retry);
+  assert.equal(first.spawned, 2);
+  assert.equal((await send(blue)).spawned, 3);
+  assert.deepEqual(await send({ ...red, lane: 'middle' }, 409), { error: 'request_id_conflict' });
+
+  const extraRed = { ...red, request_id: 'operator-fill', lane: 'middle', kind: 'soldier', count: 4 };
+  assert.equal((await send(extraRed)).spawned, 2);
+  assert.equal((await send({ ...extraRed, request_id: 'operator-full' })).spawned, 0);
+
+  await expectEvent(comment('operator-fixture-team', 'viewer-operator-fixture', 'xanh'), 'accepted', 'team_selected');
+  await expectEvent(gift('operator-fixture-gift', 'viewer-operator-fixture', 1), 'accepted', 'gift_applied');
+  const before = await current();
+  assert.equal(before.paused, true);
+  assert.deepEqual(before.match_state.units.map(({ team, lane, kind, x }) => [team, lane, kind, x]), [
+    ...Array(2).fill(['red', 'top', 'archer', 30]),
+    ...Array(3).fill(['blue', 'bottom', 'tank', 970]),
+    ...Array(2).fill(['red', 'middle', 'soldier', 30]),
+    ['blue', 'middle', 'soldier', 970],
+  ]);
+
+  await stopServer();
+  await startServer(binary, dbPort, address);
+  assert.deepEqual(await send(red), first);
+  assert.deepEqual(await current(), before, 'Lệnh Admin và quà cùng tick phải phát lại đúng thứ tự, không gọi trùng');
+  const history = await request('/api/admin/history', { admin: true });
+  assert.equal(history.events.length, 2);
+  const spawns = history.operator_actions.filter(event => event.action === 'spawn');
+  assert.deepEqual(spawns.map(event => event.details.spawned), [0, 2, 3, 2]);
+  assert.deepEqual(spawns.at(-1).details, first);
+  console.log('PASS: Admin gọi lính hai phe, giữ giới hạn, chống gửi trùng và khôi phục PostgreSQL');
+}
+
+async function runOperatorCue(binary, dbPort) {
+  const address = await startServer(binary, dbPort, '127.0.0.1:0');
+  baseUrl = `http://${address}`;
+  await request('/api/admin/pause', { admin: true, method: 'POST', status: 204 });
+  const initial = await request('/api/matches/current');
+  const round = initial.match_state.round;
+  const rally = { round, team: 'red', lane: 'top', kind: 'rally' };
+  const send = (body, status = 204, admin = true) =>
+    request('/api/admin/cue', { admin, method: 'POST', body, status });
+  await send(rally, 401, false);
+  await send({ ...rally, kind: 'arbitrary' }, 400);
+  await send({ ...rally, round: round + 1 }, 409);
+  assert.equal((await request('/api/matches/current')).battle_cue, undefined);
+
+  socket = io(baseUrl, { transports: ['websocket'], autoConnect: false, timeout, reconnection: false });
+  const connected = waitForSocket('match.snapshot.v1');
+  socket.connect();
+  await connected;
+  async function show(command) {
+    const notice = waitForSocket('match.snapshot.v1', packet => packet.battle_cue?.kind === command.kind);
+    await send(command);
+    const frame = await notice;
+    assert.deepEqual(frame.match_state, initial.match_state, 'Hiệu lệnh chỉ đổi hiển thị');
+    assert.ok(frame.paused);
+    const { team, lane, kind, remaining_ms } = frame.battle_cue;
+    assert.deepEqual({ team, lane, kind }, { team: command.team, lane: command.lane, kind: command.kind });
+    assert.ok(remaining_ms > 0 && remaining_ms <= 5000);
+    return frame.battle_cue;
+  }
+  const first = await show(rally);
+  const second = await show({ round, team: 'blue', lane: 'middle', kind: 'mark_lane' });
+  const last = await show({ round, team: 'blue', lane: 'bottom', kind: 'charge' });
+  assert.ok(first.id < second.id && second.id < last.id);
+
+  socket.disconnect();
+  const rejoined = waitForSocket('match.snapshot.v1');
+  socket.connect();
+  const resumed = (await rejoined).battle_cue;
+  assert.equal(resumed.id, last.id);
+  assert.ok(resumed.remaining_ms <= last.remaining_ms);
+
+  const expired = await waitForSocket('match.snapshot.v1', packet => !packet.battle_cue, 'hiệu lệnh tự hết hạn', 7000);
+  assert.deepEqual(expired.match_state, initial.match_state);
+  const history = await request('/api/admin/history', { admin: true });
+  assert.deepEqual(history.operator_actions.map(action => action.action), ['pause']);
+  assert.deepEqual(history.events, []);
+  console.log('PASS: ba hiệu lệnh đúng phe/tuyến trên Socket.IO, đổi hiệu lệnh, reconnect, tự ẩn và giữ nguyên trận');
 }
 
 try {
@@ -945,7 +1072,9 @@ try {
   const binary = buildServer();
   compose('exec', '-T', 'db', 'createdb', '-U', 'kingdom', database);
   databaseCreated = true;
-  if (process.argv.includes('--flank')) await runFlankSwitch(binary, dbPort);
+  if (process.argv.includes('--admin-cue')) await runOperatorCue(binary, dbPort);
+  else if (process.argv.includes('--admin-spawn')) await runOperatorSpawn(binary, dbPort);
+  else if (process.argv.includes('--flank')) await runFlankSwitch(binary, dbPort, process.argv.includes('--defended'));
   else if (process.argv.includes('--gate')) await runStoneBridge(binary, dbPort);
   else if (process.argv.includes('--cart')) await runSupplyCart(binary, dbPort);
   else if (process.argv.includes('--series')) await runSeries(binary, dbPort);
@@ -958,7 +1087,11 @@ try {
   if (databaseCreated) compose('exec', '-T', 'db', 'dropdb', '-U', 'kingdom', database);
 }
 
-if (process.argv.includes('--flank')) {
+if (process.argv.includes('--admin-cue')) {
+  console.log('PASS: hiệu lệnh hiển thị từ Admin');
+} else if (process.argv.includes('--admin-spawn')) {
+  console.log('PASS: lệnh gọi lính từ Admin');
+} else if (process.argv.includes('--flank')) {
   console.log('PASS: Phase 5F — bỏ phiếu đổi cánh và chuyển lính');
 } else if (process.argv.includes('--gate')) {
   console.log('PASS: Phase 5E — phá cổng Cầu Đá và thưởng sát thương');

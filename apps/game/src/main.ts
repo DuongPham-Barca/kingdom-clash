@@ -2,6 +2,8 @@ import Phaser from 'phaser';
 import { io } from 'socket.io-client';
 import { BattleScene, type GiantKind, type Lane, type Snapshot, type Team } from './battle-scene';
 import giftCatalog from '../../../config/mock-tiktok-gifts.json';
+import { showBattleCue } from './battle-cue';
+import { getBattleFocus } from './battle-focus';
 import { showFlankSwitch } from './flank-switch';
 import { showSeries } from './series-recap';
 import { showSupplyCart } from './supply-cart';
@@ -225,6 +227,11 @@ function showSnapshot(snapshot: Snapshot, fromSocket = false) {
     : String(match.round).padStart(2, '0');
   showSeries(snapshot.series, snapshot.paused);
   showSupplyCart(snapshot);
+  const focus = getBattleFocus(snapshot);
+  const stage = $('stage');
+  stage.dataset.battleFocus = focus?.kind ?? '';
+  stage.dataset.focusGate = focus && 'owner' in focus ? focus.owner : '';
+  showBattleCue(snapshot);
   showStoneBridge(snapshot);
   showFlankSwitch(snapshot);
   const seconds = Math.max(0, Math.ceil((snapshot.rules.max_ticks - match.tick) / 10));
@@ -248,7 +255,7 @@ function showSnapshot(snapshot: Snapshot, fromSocket = false) {
     $('stage').toggleAttribute('data-giant-lanes', hasGiantGifts);
     updateGiftHints();
   }
-  battle.setSnapshot(snapshot, fromSocket && !firstSocketSnapshot);
+  battle.setSnapshot(snapshot, fromSocket && !firstSocketSnapshot, focus);
   const previous = fromSocket && !firstSocketSnapshot && previousLiveSnapshot?.match_state.round === match.round
     ? previousLiveSnapshot : undefined;
   showReinforcements(snapshot, previous);

@@ -2,12 +2,13 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result, bail};
 use event_gateway::{EventInput, EventKind};
-use game_core::{GameState, Outcome, Rules, Team};
+use game_core::{Command, GameState, Outcome, Rules, Team};
 use serde::Serialize;
 use sqlx::{PgPool, Row, postgres::PgPoolOptions};
 
 use crate::{
     Action, Runtime,
+    operator_spawn::SpawnReceipt,
     series::{BreakTimer, RoundRecap, RoundTracker, SeriesKey},
 };
 
@@ -53,6 +54,8 @@ struct OperatorAction {
     action: String,
     tick: i64,
     created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<serde_json::Value>,
 }
 
 impl Database {
@@ -122,8 +125,8 @@ impl Database {
 
         let rows = sqlx::query(
             "SELECT c.tick_no, e.actor_key, jsonb_agg(c.payload_json ORDER BY c.action_no) AS actions
-             FROM match_commands c JOIN ingested_events e ON e.id = c.source_event_id
-             WHERE c.match_id = $1 GROUP BY c.tick_no, e.id ORDER BY c.tick_no, MIN(c.id)",
+             FROM match_commands c LEFT JOIN ingested_events e ON e.id = c.source_event_id
+             WHERE c.match_id = $1 GROUP BY c.tick_no, e.id, c.operator_action_id ORDER BY c.tick_no, MIN(c.id)",
         ).bind(id).fetch_all(&self.pool).await?;
         for row in rows {
             let command_tick = u64::try_from(row.get::<i64, _>("tick_no"))?;
@@ -134,8 +137,8 @@ impl Database {
                 runtime.step_match();
             }
             let actions = serde_json::from_value(row.get("actions"))?;
-            let actor: String = row.get("actor_key");
-            runtime.apply_actions(&actor, actions)?;
+            let actor: Option<String> = row.get("actor_key");
+            runtime.apply_actions(actor.as_deref(), actions)?;
         }
         while runtime.match_state.tick < saved_tick {
             if runtime.match_state.is_finished() {
@@ -269,6 +272,48 @@ impl Database {
         Ok(true)
     }
 
+    pub async fn record_operator_spawn(
+        &self,
+        match_id: i64,
+        receipt: &SpawnReceipt,
+        command: &Command,
+    ) -> Result<Option<SpawnReceipt>> {
+        let mut tx = self.pool.begin().await?;
+        let tick = i64::try_from(receipt.tick)?;
+        let request_id = &receipt.request.request_id;
+        let action_id: Option<i64> = sqlx::query_scalar(
+            "INSERT INTO operator_actions (match_id, action, tick_no, request_id, payload_json)
+             VALUES ($1, 'spawn', $2, $3, $4) ON CONFLICT (request_id) DO NOTHING RETURNING id",
+        )
+        .bind(match_id)
+        .bind(tick)
+        .bind(request_id)
+        .bind(serde_json::to_value(receipt)?)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(action_id) = action_id {
+            if receipt.spawned > 0 {
+                sqlx::query(
+                    "INSERT INTO match_commands (match_id, operator_action_id, tick_no, action_no, payload_json)
+                     VALUES ($1, $2, $3, 0, $4)",
+                ).bind(match_id).bind(action_id).bind(tick).bind(serde_json::to_value(Action::Game(command.clone()))?)
+                 .execute(&mut *tx).await?;
+            }
+            tx.commit().await?;
+            Ok(None)
+        } else {
+            let payload: serde_json::Value = sqlx::query_scalar(
+                "SELECT payload_json FROM operator_actions WHERE request_id = $1",
+            )
+            .bind(request_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(Some(serde_json::from_value(payload)?))
+        }
+    }
+
     pub async fn update_progress(&self, match_id: i64, state: &GameState) -> Result<()> {
         let winner = state.outcome.map(|outcome| match outcome {
             Outcome::Red => "red",
@@ -326,9 +371,9 @@ impl Database {
                 kind: row.get("kind"), status: row.get("status"), reason: row.get("reason"),
                 tick: row.get("tick_no"), received_at: row.get("received_at"),
             }).collect();
-        let operator_actions = sqlx::query("SELECT m.round_no, a.action, a.tick_no, a.created_at::text AS created_at FROM operator_actions a JOIN matches m ON m.id = a.match_id ORDER BY a.id DESC LIMIT 30")
+        let operator_actions = sqlx::query("SELECT m.round_no, a.action, a.tick_no, a.created_at::text AS created_at, a.payload_json FROM operator_actions a JOIN matches m ON m.id = a.match_id ORDER BY a.id DESC LIMIT 30")
             .fetch_all(&self.pool).await?.into_iter().map(|row| OperatorAction {
-                round: row.get("round_no"), action: row.get("action"), tick: row.get("tick_no"), created_at: row.get("created_at"),
+                round: row.get("round_no"), action: row.get("action"), tick: row.get("tick_no"), created_at: row.get("created_at"), details: row.get("payload_json"),
             }).collect();
         Ok(History {
             matches,
@@ -367,7 +412,7 @@ pub fn apply_actions(
     teams: &mut HashMap<String, Team>,
     tracker: &mut RoundTracker,
     rules: &Rules,
-    actor: &str,
+    actor: Option<&str>,
     actions: Vec<Action>,
 ) -> Result<()> {
     let mut effective = false;
@@ -398,7 +443,10 @@ pub fn apply_actions(
         }
     }
     if rules.has_series() {
-        if effective && let Some(&team) = teams.get(actor) {
+        if effective
+            && let Some(actor) = actor
+            && let Some(&team) = teams.get(actor)
+        {
             tracker.support(actor, team);
         }
         if before_hp != (state.red_base_hp, state.blue_base_hp) {

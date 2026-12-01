@@ -47,11 +47,13 @@
 
         <div class="gate-hud red" id="gate-red" aria-label="Cổng Hỏa Quốc" hidden>
           <strong class="gate-title" aria-live="polite"></strong>
+          <strong class="gate-bonus" hidden></strong>
           <span class="gate-detail"></span>
           <progress aria-label="Tiến độ ép cổng" hidden></progress>
         </div>
         <div class="gate-hud blue" id="gate-blue" aria-label="Cổng Thủy Quốc" hidden>
           <strong class="gate-title" aria-live="polite"></strong>
+          <strong class="gate-bonus" hidden></strong>
           <span class="gate-detail"></span>
           <progress aria-label="Tiến độ ép cổng" hidden></progress>
         </div>
@@ -96,6 +98,10 @@
           <ul id="recap-awards" class="recap-awards" aria-label="Người đóng góp nổi bật" hidden></ul>
           <p id="recap-countdown" class="recap-countdown"></p>
         </section>
+        <div class="battle-cue" id="battle-cue" role="status" hidden>
+          <span id="battle-cue-icon" aria-hidden="true"></span>
+          <div><strong id="battle-cue-title"></strong><span id="battle-cue-detail"></span></div>
+        </div>
         <footer class="hud-bottom">
           <section class="impact" aria-label="Tác động quà tặng">
             <h2><span aria-hidden="true">◆</span> TÁC ĐỘNG QUÀ TẶNG</h2>
